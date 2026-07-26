@@ -1676,7 +1676,7 @@ proc run*(app: App) =
           let ratio = float(editorBounds.h) / contentH
           let gripH = clamp(int(gripTrackH * ratio), 20, int(gripTrackH))
           let scrollArea = gripTrackH - float(gripH)
-          let maxScroll = float(totalLines - ed.span)
+          let maxScroll = float(max(0, app.bufferLines[idx].len - max(ed.span, 1)))
           let posRatio = if maxScroll > 0: float(ed.firstLine) / maxScroll else: 0.0
           let gripY = clamp(int(scrollArea * posRatio) + editorBounds.y + 1,
                             editorBounds.y + 1, editorBounds.y + editorBounds.h - gripH - 1)
