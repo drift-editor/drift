@@ -17,3 +17,4 @@ requires "https://github.com/bung87/uirelays#71b89a0ce1f51da63a7880577c3e46eba1c
 requires "tinyfiledialogs"
 requires "markdown >= 0.8.0"
 requires "jsony >= 1.0.0"
+requires "puppy >= 2.1"

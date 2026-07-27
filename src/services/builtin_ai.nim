@@ -3,9 +3,12 @@
 ## The caller (ai_thread.nim) runs this in its own worker thread.
 
 import std/[httpclient, json, os, strutils, uri]
+from puppy import fetch
 import ../core/config
 import ../services/git as gitcmd
 import prompt_complexity
+when defined(windows):
+  import std/winlean
 
 const
   HttpTimeoutMs* = 60_000   ## Per-request timeout for built-in HTTP calls.
@@ -545,6 +548,12 @@ proc builtinToolDefs(planMode: bool): seq[tuple[name, description: string, param
     ("git_diff", "Show the git diff of local changes. Pass a file path for that file's diff, or omit it for the full working-tree diff.",
       %*{"type": "object",
          "properties": {"path": {"type": "string", "description": "Optional file path relative to the workspace root. Omit for the whole working tree."}}}),
+    ("web_search", "Search the web via DuckDuckGo and return results as text. Use this to look up documentation, APIs, error messages, or any information not available locally.",
+      %*{"type": "object",
+         "properties": {
+           "query": {"type": "string", "description": "Search query string."}
+         },
+         "required": ["query"]}),
   ]
   if planMode:
     return
@@ -570,7 +579,81 @@ proc builtinToolDefs(planMode: bool): seq[tuple[name, description: string, param
          "old_string": {"type": "string", "description": "Exact text to find and replace."},
          "new_string": {"type": "string", "description": "Replacement text."},
          "replace_all": {"type": "boolean", "description": "Replace every occurrence instead of requiring a unique match. Default false."}},
-       "required": ["path", "old_string", "new_string"]}))
+        "required": ["path", "old_string", "new_string"]}))
+
+proc webSearch*(query: string): string =
+  when defined(windows):
+    type
+      WINHTTP_CURRENT_USER_IE_PROXY_CONFIG {.pure.} = object
+        fAutoDetect: int32
+        lpszAutoConfigUrl: WideCString
+        lpszProxy: WideCString
+        lpszProxyBypass: WideCString
+      WINHTTP_PROXY_INFO {.pure.} = object
+        dwAccessType: int32
+        lpszProxy: WideCString
+        lpszProxyBypass: WideCString
+    proc WinHttpGetIEProxyConfigForCurrentUser(proxyConfig: ptr WINHTTP_CURRENT_USER_IE_PROXY_CONFIG): int32
+      {.stdcall, dynlib: "winhttp", importc.}
+    proc WinHttpSetDefaultProxyConfiguration(proxyInfo: ptr WINHTTP_PROXY_INFO): int32
+      {.stdcall, dynlib: "winhttp", importc.}
+    var ieConfig: WINHTTP_CURRENT_USER_IE_PROXY_CONFIG
+    if WinHttpGetIEProxyConfigForCurrentUser(addr ieConfig) != 0:
+      if ieConfig.lpszProxy != nil:
+        let proxyStr = newWideCString($ieConfig.lpszProxy)
+        var proxyInfo = WINHTTP_PROXY_INFO(
+          dwAccessType: 3,
+          lpszProxy: proxyStr,
+          lpszProxyBypass: ieConfig.lpszProxyBypass
+        )
+        discard WinHttpSetDefaultProxyConfiguration(addr proxyInfo)
+      elif ieConfig.fAutoDetect != 0 or ieConfig.lpszAutoConfigUrl != nil:
+        var proxyInfo = WINHTTP_PROXY_INFO(
+          dwAccessType: 4,
+          lpszProxy: nil,
+          lpszProxyBypass: nil
+        )
+        discard WinHttpSetDefaultProxyConfiguration(addr proxyInfo)
+    else:
+      let proxyEnv = getEnv("HTTPS_PROXY", getEnv("HTTP_PROXY", ""))
+      if proxyEnv.len > 0:
+        let proxyStr = newWideCString(proxyEnv)
+        var proxyInfo = WINHTTP_PROXY_INFO(
+          dwAccessType: 3,
+          lpszProxy: proxyStr,
+          lpszProxyBypass: nil
+        )
+        discard WinHttpSetDefaultProxyConfiguration(addr proxyInfo)
+  let encoded = encodeUrl(query)
+  let url = "https://api.duckduckgo.com/?q=" & encoded & "&format=json&no_html=1&skip_disambig=1"
+  let resp = fetch(url)
+  let body = parseJson(resp)
+  var results: seq[string]
+  let heading = body{"Heading"}.getStr()
+  if heading.len > 0:
+    results.add("**" & heading & "**")
+  let abstract = body{"Abstract"}.getStr()
+  if abstract.len > 0:
+    results.add(abstract)
+    let source = body{"AbstractURL"}.getStr()
+    if source.len > 0:
+      results.add("Source: " & source)
+  let answer = body{"Answer"}.getStr()
+  if answer.len > 0:
+    results.add("Answer: " & answer)
+  let defn = body{"Definition"}.getStr()
+  if defn.len > 0:
+    results.add("Definition: " & defn)
+  if body{"RelatedTopics"}.kind == JArray:
+    for topic in body{"RelatedTopics"}:
+      let text = topic{"Text"}.getStr()
+      let firstUrl = topic{"FirstURL"}.getStr()
+      if text.len > 0:
+        results.add("- " & text & (if firstUrl.len > 0: " (" & firstUrl & ")" else: ""))
+      if results.len >= 15: break
+  if results.len == 0:
+    return "(no results found for: " & query & ")"
+  return results.join("\n\n")
 
 proc toOpenAITools(defs: seq[tuple[name, description: string, parameters: JsonNode]]): JsonNode =
   result = newJArray()

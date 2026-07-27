@@ -814,6 +814,7 @@ proc summarizeToolCall(name: string, args: JsonNode): string =
   of "git_status": "Checking git status"
   of "git_diff":
     if path.len > 0: "Diffing " & path else: "Reading git diff"
+  of "web_search": "Searching web for '" & args{"query"}.getStr() & "'"
   else:
     if path.len > 0: name & " " & path else: name
 
@@ -1034,6 +1035,15 @@ proc executeBuiltinTool(t: AIThread, name: string, args: JsonNode,
     if output.strip().len == 0:
       return ("(no files matched)", @[], false, "", "", "")
     return (capToolOutput(output), @[], false, "", "", "")
+
+  of "web_search":
+    let query = args{"query"}.getStr()
+    if query.len == 0: return ("Error: 'query' is required.", @[], false, "", "", "")
+    try:
+      let searchOut = webSearch(query)
+      return (capToolOutput(searchOut, "web search results"), @[], false, "", "", "")
+    except CatchableError as e:
+      return ("Error: web search failed: " & e.msg, @[], false, "", "", "")
 
   else:
     return ("Error: unknown tool '" & name & "'.", @[], false, "", "", "")
