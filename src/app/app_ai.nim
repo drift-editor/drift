@@ -1,4 +1,4 @@
-﻿## AI agent, model/preset, and settings (SettingItem) procs.
+## AI agent, model/preset, and settings (SettingItem) procs.
 ##
 ## This file is `include`d into app.nim (after the `App` type is defined) so the
 ## `proc`s below can reference `App` directly without a circular import.
@@ -31,12 +31,12 @@ proc aiSubtitle(config: cfg.AppConfig): string =
   if config.aiAgent.toLowerAscii() == "builtin":
     let (providerId, model) = cfg.effectiveModel(config)
     if model.len > 0:
-      return agent & " 鈥?" & providerLabel(providerId) & " / " & model
+      return agent & " — " & providerLabel(providerId) & " / " & model
     return agent
   let detected = detectAIModel(config.aiAgent, getCurrentDir())
   let model = if detected.len > 0: detected else: config.aiModel
   if model.len > 0:
-    return agent & " 鈥?" & model
+    return agent & " — " & model
   return agent
 
 proc refreshThinkingControls(app: App) =
