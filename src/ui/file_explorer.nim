@@ -36,6 +36,11 @@ type
 
 proc expand(node: FileNode, explorer: FileExplorer)  # Forward declaration
 
+proc shouldHideEntry(name: string): bool =
+  let lowerName = name.toLowerAscii()
+  name.startsWith(".") or lowerName.endsWith(".dsym") or
+    lowerName in ["thumbs.db", "desktop.ini"]
+
 proc loadChildren(node: FileNode, explorer: FileExplorer) =
   if node.nodeType != fntDirectory or node.isLoaded:
     return
@@ -45,7 +50,7 @@ proc loadChildren(node: FileNode, explorer: FileExplorer) =
     var files: seq[string] = @[]
     for kind, path in walkDir(node.path):
       let name = extractFilename(path)
-      if name.startsWith("."):
+      if shouldHideEntry(name):
         continue
       case kind
       of pcDir, pcLinkToDir:
