@@ -5,9 +5,9 @@ import tinyfiledialogs
 
 when defined(windows):
   when defined(vcc):
-    {.passL: "ole32.lib".}
+    {.passL: "comdlg32.lib shell32.lib user32.lib ole32.lib".}
   else:
-    {.passL: "-lole32".}
+    {.passL: "-lcomdlg32 -lshell32 -luser32 -lole32".}
 
 type
   DialogKind* = enum
