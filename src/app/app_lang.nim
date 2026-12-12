@@ -2,19 +2,19 @@
 
 proc langToString(lang: SourceLanguage): string =
   case lang
-  of langNim: "NIM"
+  of langNim: "Nim"
   of langCpp: "C++"
   of langCsharp: "C#"
   of langC: "C"
-  of langJava: "JAVA"
-  of langJs: "JS"
+  of langJava: "Java"
+  of langJs: "JavaScript"
   of langXml: "XML"
   of langHtml: "HTML"
-  of langConsole: "CONSOLE"
-  of langPython: "PYTHON"
-  of langRust: "RUST"
-  of langMarkdown: "MARKDOWN"
-  of langNone: "PLAIN"
+  of langConsole: "Console"
+  of langPython: "Python"
+  of langRust: "Rust"
+  of langMarkdown: "Markdown"
+  of langNone: "Plain Text"
 
 
 proc lspServerForLanguage(app: App, lang: string): string =
