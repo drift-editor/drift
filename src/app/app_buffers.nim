@@ -32,6 +32,12 @@ proc switchBuffer(app: App, idx: int) =
     let b = app.buffers[idx]
     if b.diffPath.len > 0:
       app.loadDiffContent(b.diffPath, b.diffStaged)
+    if app.searchPanel.inline:
+      if b.isImage or b.diffPath.len > 0:
+        app.searchPanel.hide(nil)
+        app.focus = afEditor
+      else:
+        app.searchPanel.findAll(addr app.buffers[idx].ed)
 
 
 proc closeBuffer(app: App, idx: int) =
@@ -62,6 +68,9 @@ proc closeBuffer(app: App, idx: int) =
   app.bufferLines.delete(idx)
   if app.buffers.len == 0:
     app.currentBuffer = -1
+    if app.searchPanel.inline:
+      app.searchPanel.hide(nil)
+      app.focus = afEditor
   else:
     app.switchBuffer(min(idx, app.buffers.high))
   # Rebuild tabs

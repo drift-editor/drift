@@ -61,13 +61,16 @@ template registerPaletteCommands*(app: untyped): untyped =
       app.showTerminal = true
       app.bottomPanelTab = "problems")
   app.commandPalette.registerCommand("search.find", "Find", "Find in current file", ccSearch, "Ctrl+F",
-    proc() =
-      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-      app.searchPanel.show(ed))
+    proc() = app.showInlineSearch())
   app.commandPalette.registerCommand("search.replace", "Replace", "Find and replace in current file", ccSearch, "Ctrl+H",
     proc() =
+      app.showSearchPanel = true
+      app.showGitPanel = false
+      app.showDebugPanel = false
+      app.sidebarVisible = true
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-      app.searchPanel.show(ed, focusReplace = true))
+      app.searchPanel.show(ed, focusReplace = true)
+      app.focus = afSearch)
   app.commandPalette.registerCommand("search.findInWorkspace", "Find in Workspace", "Search across all files in the workspace", ccSearch, "Ctrl+Shift+F",
     proc() =
       app.showSearchPanel = true

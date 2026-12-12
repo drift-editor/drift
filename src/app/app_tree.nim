@@ -119,13 +119,16 @@ template buildEditorRoot*(app, layout): Node =
 
   # Editor node
   let editorNode = newNode("editor")
-  editorNode.bounds = layout.editor
+  editorNode.bounds = if app.searchPanel.isVisible and app.searchPanel.inline:
+    rect(layout.editor.x, layout.editor.y + InlineSearchHeight,
+         layout.editor.w, max(0, layout.editor.h - InlineSearchHeight))
+  else:
+    layout.editor
   editorNode.zIndex = 1
   editorNode.onMouseDown = proc(n: Node, e: Event): bool =
     app.focus = afEditor
     false
   editorNode.onMouseMove = proc(n: Node, e: Event): bool =
-    app.focus = afEditor
     # MUST return false. If the event is consumed here, app.nim replaces the
     # real MouseMoveEvent with a NoEvent before passing it to SynEdit.draw().
     # SynEdit then never sets probeActive, never resolves probeResult, and
@@ -133,6 +136,26 @@ template buildEditorRoot*(app, layout): Node =
     false
   editorNode.setCursorStyle(curIbeam)
   root.addChild(editorNode)
+
+  if app.searchPanel.isVisible and app.searchPanel.inline:
+    let inlineSearchNode = newNode("inlineSearch")
+    inlineSearchNode.bounds = rect(layout.editor.x, layout.editor.y,
+                                   layout.editor.w, InlineSearchHeight)
+    inlineSearchNode.zIndex = 4
+    inlineSearchNode.onMouseDown = proc(n: Node, e: Event): bool =
+      app.focus = afSearch
+      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
+      result = app.searchPanel.handleInlineMouse(ed, e, n.bounds)
+      if not app.searchPanel.isVisible:
+        app.focus = afEditor
+    inlineSearchNode.onMouseMove = proc(n: Node, e: Event): bool =
+      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
+      app.searchPanel.handleInlineMouse(ed, e, n.bounds)
+    inlineSearchNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
+      if app.searchPanel.hoverInput: curIbeam
+      elif app.searchPanel.hoveredButton >= 0: curHand
+      else: curDefault)
+    root.addChild(inlineSearchNode)
 
   # Sidebar resize handle
   if app.sidebarVisible:

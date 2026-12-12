@@ -1,4 +1,4 @@
-## Search/Replace Panel - Sidebar integrated
+## Search/Replace Panel - Sidebar and inline editor search
 import std/[os, strutils, nre, tables, locks, typedthreads, sequtils]
 import uirelays
 import uirelays/[coords, screen, input]
@@ -18,6 +18,7 @@ const
   FILE_GROUP_H = 22
   RESULT_ITEM_HEIGHT = 22
   SCROLLBAR_WIDTH = 8
+  InlineSearchHeight* = 38
 
 type
   SearchMode* = enum
@@ -49,6 +50,7 @@ type
     useRegex*: bool = false
     wholeWord*: bool = false
     isVisible*: bool = false
+    inline*: bool = false
     # current file search state
     currentMatchIndex*: int = -1
     matches*: seq[FileMatch] = @[]
@@ -236,7 +238,25 @@ proc buildWorkspaceGroups(panel: var SearchPanel) =
 
 # Search Logic
 
+proc updateMarkers(panel: var SearchPanel; ed: ptr SynEdit) =
+  if ed == nil:
+    return
+  ed[].clearMarkers()
+  if panel.currentMatchIndex >= 0 and panel.currentMatchIndex < panel.matches.len:
+    let current = panel.matches[panel.currentMatchIndex]
+    ed[].addMarker(current.a, current.b, matchHighlightColor)
+  for i, match in panel.matches:
+    if i != panel.currentMatchIndex:
+      ed[].addMarker(match.a, match.b, markerBg)
+
+proc goToCurrentMatch(panel: var SearchPanel; ed: ptr SynEdit) =
+  panel.updateMarkers(ed)
+  if ed != nil and panel.currentMatchIndex >= 0 and panel.currentMatchIndex < panel.matches.len:
+    ed[].gotoPos(panel.matches[panel.currentMatchIndex].a)
+
 proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
+  if ed != nil:
+    panel.lastCacheId = ed[].cacheId
   panel.errorText = ""
   panel.matches.setLen(0)
   panel.workspaceMatches.setLen(0)
@@ -267,8 +287,6 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
             if isWordChar(before) or isWordChar(after):
               continue
           panel.matches.add(FileMatch(a: a, b: b))
-          if ed != nil:
-            ed[].addMarker(a, b, markerBg)
       except RegexError:
         panel.errorText = "Invalid regex"
         return
@@ -290,14 +308,11 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
               i += patLen
               continue
           panel.matches.add(FileMatch(a: i, b: endIdx))
-          if ed != nil:
-            ed[].addMarker(i, endIdx, markerBg)
           i += patLen
         else:
           inc i
     panel.currentMatchIndex = if panel.matches.len > 0: 0 else: -1
-    if panel.currentMatchIndex >= 0 and ed != nil:
-      ed[].gotoPos(panel.matches[panel.currentMatchIndex].a)
+    panel.goToCurrentMatch(ed)
 
   of smWorkspace:
     if panel.workspaceRoot.len == 0 or not dirExists(panel.workspaceRoot):
@@ -340,21 +355,17 @@ proc findNext*(panel: var SearchPanel; ed: ptr SynEdit) =
   if panel.mode != smCurrentFile: return
   if panel.matches.len == 0:
     panel.findAll(ed)
-  if panel.matches.len == 0:
     return
   panel.currentMatchIndex = (panel.currentMatchIndex + 1) mod panel.matches.len
-  if ed != nil:
-    ed[].gotoPos(panel.matches[panel.currentMatchIndex].a)
+  panel.goToCurrentMatch(ed)
 
 proc findPrevious*(panel: var SearchPanel; ed: ptr SynEdit) =
   if panel.mode != smCurrentFile: return
   if panel.matches.len == 0:
     panel.findAll(ed)
-  if panel.matches.len == 0:
     return
   panel.currentMatchIndex = (panel.currentMatchIndex - 1 + panel.matches.len) mod panel.matches.len
-  if ed != nil:
-    ed[].gotoPos(panel.matches[panel.currentMatchIndex].a)
+  panel.goToCurrentMatch(ed)
 
 # Replace Logic (current file only)
 
@@ -388,7 +399,7 @@ proc replaceCurrent*(panel: var SearchPanel; ed: ptr SynEdit): bool =
   for i, match in panel.matches:
     if match.a >= newPos:
       panel.currentMatchIndex = i
-      ed[].gotoPos(match.a)
+      panel.goToCurrentMatch(ed)
       return true
   false
 
@@ -396,6 +407,7 @@ proc replaceCurrent*(panel: var SearchPanel; ed: ptr SynEdit): bool =
 
 proc show*(panel: var SearchPanel; ed: ptr SynEdit; focusReplace: bool = false) =
   panel.isVisible = true
+  panel.inline = false
   panel.focus = if focusReplace: 1 else: 0
   panel.currentMatchIndex = -1
   panel.resultScroll = 0
@@ -404,8 +416,25 @@ proc show*(panel: var SearchPanel; ed: ptr SynEdit; focusReplace: bool = false) 
   if panel.findText.len > 0:
     panel.findAll(ed)
 
+proc showInline*(panel: var SearchPanel; ed: ptr SynEdit) =
+  let useEditorSelection = not (panel.isVisible and panel.inline)
+  panel.isVisible = true
+  panel.inline = true
+  panel.mode = smCurrentFile
+  panel.focus = 0
+  panel.resultScroll = 0
+  panel.cursorVisible = true
+  panel.lastBlinkTick = getTicks()
+  if ed != nil and useEditorSelection:
+    let selected = ed[].getSelectedText()
+    if selected.len > 0 and not selected.contains('\L'):
+      panel.findText = selected
+      panel.findCursor = selected.len
+  panel.findAll(ed)
+
 proc hide*(panel: var SearchPanel; ed: ptr SynEdit) =
   panel.isVisible = false
+  panel.inline = false
   panel.focus = -1
   if ed != nil:
     ed[].clearMarkers()
@@ -441,10 +470,39 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
 
   case e.kind
   of KeyDownEvent:
+    let editMod = when defined(macosx): GuiPressed else: CtrlPressed
     case e.key
     of KeyEsc:
       panel.hide(ed)
       return true
+    of KeyF3:
+      if ShiftPressed in e.mods:
+        panel.findPrevious(ed)
+      else:
+        panel.findNext(ed)
+      return true
+    of KeyG:
+      if editMod in e.mods:
+        if ShiftPressed in e.mods:
+          panel.findPrevious(ed)
+        else:
+          panel.findNext(ed)
+        return true
+    of KeyC:
+      if AltPressed in e.mods:
+        panel.caseSensitive = not panel.caseSensitive
+        panel.findAll(ed)
+        return true
+    of KeyR:
+      if AltPressed in e.mods:
+        panel.useRegex = not panel.useRegex
+        panel.findAll(ed)
+        return true
+    of KeyW:
+      if AltPressed in e.mods:
+        panel.wholeWord = not panel.wholeWord
+        panel.findAll(ed)
+        return true
     of KeyUp:
       if AltPressed in e.mods and panel.focus == 0:
         panel.cycleSearchHistory(ed, -1)
@@ -796,8 +854,7 @@ proc handleMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rec
         if itemIdx >= 0 and itemIdx < panel.matches.len:
           if e.kind == MouseDownEvent:
             panel.currentMatchIndex = itemIdx
-            if ed != nil:
-              ed[].gotoPos(panel.matches[itemIdx].a)
+            panel.goToCurrentMatch(ed)
           return true
     of smWorkspace:
       if panel.workspaceGroups.len > 0:
@@ -823,6 +880,80 @@ proc handleMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rec
 
   false
 
+type
+  InlineSearchLayout = object
+    input: Rect
+    caseToggle: Rect
+    regexToggle: Rect
+    wordToggle: Rect
+    previous: Rect
+    next: Rect
+    close: Rect
+    countX: int
+
+proc inlineLayout(bounds: Rect): InlineSearchLayout =
+  let inputW = clamp(bounds.w - 230, 80, 320)
+  result.input = rect(bounds.x + PADDING, bounds.y + 6, inputW, INPUT_HEIGHT)
+  let toggleY = result.input.y + (INPUT_HEIGHT - TOGGLE_SIZE) div 2
+  result.wordToggle = rect(result.input.x + result.input.w - TOGGLE_SIZE - 4, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.regexToggle = rect(result.wordToggle.x - TOGGLE_SIZE - 2, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.caseToggle = rect(result.regexToggle.x - TOGGLE_SIZE - 2, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.close = rect(bounds.x + bounds.w - PADDING - TOGGLE_SIZE, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.next = rect(result.close.x - TOGGLE_SIZE - 4, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.previous = rect(result.next.x - TOGGLE_SIZE - 4, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.countX = result.input.x + result.input.w + 8
+
+proc handleInlineMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rect): bool =
+  if not panel.isVisible or not panel.inline:
+    return false
+  if not bounds.contains(point(e.x, e.y)):
+    panel.hoveredButton = -1
+    panel.hoverInput = false
+    return false
+
+  let layout = inlineLayout(bounds)
+  panel.hoveredButton = -1
+  panel.hoverInput = false
+  if layout.previous.contains(point(e.x, e.y)):
+    panel.hoveredButton = 0
+    if e.kind == MouseDownEvent:
+      panel.findPrevious(ed)
+  elif layout.next.contains(point(e.x, e.y)):
+    panel.hoveredButton = 1
+    if e.kind == MouseDownEvent:
+      panel.findNext(ed)
+  elif layout.close.contains(point(e.x, e.y)):
+    panel.hoveredButton = 12
+    if e.kind == MouseDownEvent:
+      panel.hide(ed)
+  elif layout.caseToggle.contains(point(e.x, e.y)):
+    panel.hoveredButton = 6
+    if e.kind == MouseDownEvent:
+      panel.caseSensitive = not panel.caseSensitive
+      panel.findAll(ed)
+  elif layout.regexToggle.contains(point(e.x, e.y)):
+    panel.hoveredButton = 7
+    if e.kind == MouseDownEvent:
+      panel.useRegex = not panel.useRegex
+      panel.findAll(ed)
+  elif layout.wordToggle.contains(point(e.x, e.y)):
+    panel.hoveredButton = 8
+    if e.kind == MouseDownEvent:
+      panel.wholeWord = not panel.wholeWord
+      panel.findAll(ed)
+  elif layout.input.contains(point(e.x, e.y)):
+    panel.hoverInput = true
+    panel.focus = 0
+    if e.kind == MouseDownEvent:
+      let textX = layout.input.x + 24
+      var newPos = panel.findText.len
+      for i in 0 ..< panel.findText.len:
+        if measureText(panel.font, panel.findText[0 ..< i + 1]).w > e.x - textX:
+          newPos = i
+          break
+      panel.findCursor = newPos
+  true
+
 # Rendering Helpers
 
 proc drawMatchText(font: Font; x, y: int; text: string; matchStart, matchLen: int;
@@ -846,6 +977,61 @@ proc drawMatchText(font: Font; x, y: int; text: string; matchStart, matchLen: in
     discard drawText(font, cx, y, after, textC, bg)
 
 # Rendering
+
+proc renderInline*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
+  if not panel.isVisible or not panel.inline:
+    return
+  if ed != nil and ed[].cacheId != panel.lastCacheId:
+    panel.findAll(ed)
+
+  let ticks = getTicks()
+  if ticks - panel.lastBlinkTick > 500:
+    panel.cursorVisible = not panel.cursorVisible
+    panel.lastBlinkTick = ticks
+
+  let
+    surface = currentTheme.getColor(tcSurface)
+    bg = currentTheme.getColor(tcBackground)
+    borderC = currentTheme.getColor(tcBorder)
+    textC = currentTheme.getColor(tcText)
+    textSecondary = currentTheme.getColor(tcTextSecondary)
+    accent = currentTheme.getColor(tcAccent)
+    bgHover = currentTheme.getColor(tcSurfaceHover)
+    errorColor = currentTheme.getColor(tcError)
+  fillRect(bounds, surface)
+  fillRect(rect(bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), borderC)
+
+  let layout = inlineLayout(bounds)
+  var findBox = InputBox(text: panel.findText, placeholder: "Find in file", icon: iiSearch,
+                         focused: panel.focus == 0, showClear: false,
+                         cursorPos: panel.findCursor)
+  findBox.render(panel.font, layout.input, false, panel.cursorVisible, panel.findCursor,
+                 accent, bg, borderC, textC, textSecondary)
+
+  var caseToggle = Toggle(active: panel.caseSensitive)
+  caseToggle.render(panel.font, layout.caseToggle, "Aa", panel.hoveredButton == 6,
+                    accent, bg, bgHover, textC)
+  var regexToggle = Toggle(active: panel.useRegex)
+  regexToggle.render(panel.font, layout.regexToggle, ".*", panel.hoveredButton == 7,
+                     accent, bg, bgHover, textC)
+  var wordToggle = Toggle(active: panel.wholeWord)
+  wordToggle.render(panel.font, layout.wordToggle, "W", panel.hoveredButton == 8,
+                    accent, bg, bgHover, textC)
+
+  let countText = if panel.findText.len > 0: panel.formatSearchCounter() else: ""
+  let countW = measureText(panel.font, countText).w
+  if countText.len > 0 and layout.countX + countW < layout.previous.x - 4:
+    let countH = measureText(panel.font, countText).h
+    let countColor = if panel.errorText.len > 0 or panel.matches.len == 0: errorColor else: textSecondary
+    discard drawText(panel.font, layout.countX, bounds.y + (bounds.h - countH) div 2,
+                     countText, countColor, surface)
+
+  var previousButton = newIconButton(iiArrowUp)
+  previousButton.render(layout.previous, panel.hoveredButton == 0, bgHover)
+  var nextButton = newIconButton(iiArrowDown)
+  nextButton.render(layout.next, panel.hoveredButton == 1, bgHover)
+  var closeButton = newIconButton(iiClose)
+  closeButton.render(layout.close, panel.hoveredButton == 12, bgHover)
 
 proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
   panel.bounds = bounds

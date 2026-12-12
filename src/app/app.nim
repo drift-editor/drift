@@ -251,6 +251,16 @@ proc applyTheme*(app: App, name: string) =
 include app_ai
 
 
+proc showInlineSearch*(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let buffer = addr app.buffers[app.currentBuffer]
+  if buffer.isImage or buffer.diffPath.len > 0:
+    return
+  app.searchPanel.showInline(addr buffer.ed)
+  app.showSearchPanel = false
+  app.focus = afSearch
+
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   var app = App(config: config, initialAiAgent: config.aiAgent, focus: afEditor, screen: asWelcome, currentBuffer: -1, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
   app.aiPanel.subtitle = aiSubtitle(config)
@@ -711,7 +721,13 @@ proc run*(app: App) =
 
     let layout = computeLayout(app.width, app.height, app.sidebarVisible, app.showTerminal, app.terminalHeight, app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
     let sidebarBounds = layout.sidebar
-    let editorBounds = layout.editor
+    let inlineSearchVisible = app.searchPanel.isVisible and app.searchPanel.inline
+    let inlineSearchBounds = rect(layout.editor.x, layout.editor.y, layout.editor.w, InlineSearchHeight)
+    let editorBounds = if inlineSearchVisible:
+      rect(layout.editor.x, layout.editor.y + InlineSearchHeight,
+           layout.editor.w, max(0, layout.editor.h - InlineSearchHeight))
+    else:
+      layout.editor
     let termBounds = layout.term
     let statusBounds = layout.status
     let termHeaderBounds = layout.termHeader
@@ -800,6 +816,14 @@ proc run*(app: App) =
       elif app.commandPalette.isVisible and app.commandPalette.handleInput(e):
         discard app.gi.consume()
       # Focus-driven sidebar widgets (only when they have focus)
+      elif app.focus == afSearch and app.searchPanel.isVisible and app.searchPanel.inline:
+        let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
+        if app.searchPanel.handleInput(ed, e):
+          discard app.gi.consume()
+        elif app.commands.dispatch(e):
+          discard app.gi.consume()
+        if not app.searchPanel.isVisible:
+          app.focus = afEditor
       elif app.focus == afFiles and app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel:
         if app.fileExplorer.handleInput(e, sidebarBounds):
           discard app.gi.consume()
@@ -809,6 +833,8 @@ proc run*(app: App) =
       elif app.focus == afSearch and app.sidebarVisible and app.showSearchPanel:
         let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
         if app.searchPanel.handleInput(ed, e):
+          discard app.gi.consume()
+        elif app.commands.dispatch(e):
           discard app.gi.consume()
       elif app.focus == afDebug and app.sidebarVisible and app.showDebugPanel:
         if app.debugSidebar.handleInput(e):
@@ -833,6 +859,7 @@ proc run*(app: App) =
         elif app.searchPanel.isVisible:
           let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
           app.searchPanel.hide(ed)
+          app.focus = afEditor
           discard app.gi.consume()
         elif app.commandPalette.isVisible:
           app.commandPalette.hide()
@@ -854,6 +881,10 @@ proc run*(app: App) =
     if not app.gi.isConsumed and e.kind == TextInputEvent:
       if app.commandPalette.isVisible:
         if app.commandPalette.handleInput(e):
+          discard app.gi.consume()
+      elif app.focus == afSearch and app.searchPanel.isVisible and app.searchPanel.inline:
+        let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
+        if app.searchPanel.handleInput(ed, e):
           discard app.gi.consume()
       elif app.focus == afGit and app.showGitPanel:
         if app.gitPanel.handleTextInput(e):
@@ -1152,6 +1183,10 @@ proc run*(app: App) =
     # Tabs
     let tabsBounds = rect(TabBarStartX, 0, max(0, app.width - TabBarStartX), TopBarHeight)
     app.tabBar.render(app.uiFont, tabsBounds)
+
+    if inlineSearchVisible:
+      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
+      app.searchPanel.renderInline(ed, inlineSearchBounds)
 
     # Sidebar
     if app.sidebarVisible:

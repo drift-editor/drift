@@ -53,11 +53,27 @@ template initCommands*(app: untyped): untyped =
     app.commands.bindKey({CtrlPressed}, KeyF, "search.find")
     app.commands.bindKey({CtrlPressed}, KeyH, "search.replace")
     app.commands.register("search.find") do ():
-      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-      app.searchPanel.show(ed)
+      app.showInlineSearch()
     app.commands.register("search.replace") do ():
+      app.showSearchPanel = true
+      app.showGitPanel = false
+      app.showDebugPanel = false
+      app.sidebarVisible = true
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
       app.searchPanel.show(ed, focusReplace = true)
+      app.focus = afSearch
+    app.commands.bindKey({}, KeyF3, "search.findNext")
+    app.commands.bindKey({ShiftPressed}, KeyF3, "search.findPrevious")
+    app.commands.bindKey({CtrlPressed}, KeyG, "search.findNext")
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyG, "search.findPrevious")
+    app.commands.register("search.findNext") do ():
+      if app.searchPanel.isVisible and app.searchPanel.inline and
+         app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+        app.searchPanel.findNext(addr app.buffers[app.currentBuffer].ed)
+    app.commands.register("search.findPrevious") do ():
+      if app.searchPanel.isVisible and app.searchPanel.inline and
+         app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+        app.searchPanel.findPrevious(addr app.buffers[app.currentBuffer].ed)
 
     # View
     app.commands.bindKey({CtrlPressed}, KeyB, "view.toggleSidebar")

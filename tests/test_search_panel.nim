@@ -1,4 +1,6 @@
 import uirelays/screen
+import uirelays/input
+import widgets/synedit
 import ../src/ui/search_panel
 import ../src/core/config
 
@@ -87,5 +89,63 @@ cyclePanel.cycleSearchHistory(nil, -1)
 assertEq(cyclePanel.findText, "one", "alt-up moves to oldest history")
 cyclePanel.cycleSearchHistory(nil, 1)
 assertEq(cyclePanel.findText, "two", "alt-down moves to newer history")
+
+# --- Inline file search navigation and code positioning ---
+var editor = createSynEdit(Font(0))
+var source = ""
+for i in 0 ..< 30:
+  source.add("line " & $i & (if i == 20: " needle" else: "") & "\L")
+source.add("needle again")
+editor.setText(source)
+editor.span = 5
+
+var inlinePanel = newSearchPanel(Font(0), FontMetrics())
+inlinePanel.findText = "needle"
+inlinePanel.findCursor = inlinePanel.findText.len
+inlinePanel.showInline(addr editor)
+assertEq(inlinePanel.isVisible, true, "inline search is visible")
+assertEq(inlinePanel.inline, true, "inline presentation enabled")
+assertEq(inlinePanel.mode, smCurrentFile, "inline search uses current file")
+assertEq(inlinePanel.matches.len, 2, "inline search finds all matches")
+assertEq(inlinePanel.currentMatchIndex, 0, "inline search selects first match")
+assertEq(editor.currentLine, 20, "search moves cursor to matching line")
+assertEq(editor.firstLine > 0, true, "search scrolls matching line into view")
+
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyEnter, mods: {}))
+assertEq(inlinePanel.currentMatchIndex, 1, "enter moves to next match")
+assertEq(editor.currentLine, 30, "next match updates cursor line")
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyEnter, mods: {ShiftPressed}))
+assertEq(inlinePanel.currentMatchIndex, 0, "shift-enter moves to previous match")
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyF3, mods: {}))
+assertEq(inlinePanel.currentMatchIndex, 1, "F3 moves to next match")
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyF3, mods: {ShiftPressed}))
+assertEq(inlinePanel.currentMatchIndex, 0, "shift-F3 moves to previous match")
+
+let editMod = when defined(macosx): GuiPressed else: CtrlPressed
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyG, mods: {editMod}))
+assertEq(inlinePanel.currentMatchIndex, 1, "cmd/ctrl-G moves to next match")
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyG, mods: {editMod, ShiftPressed}))
+assertEq(inlinePanel.currentMatchIndex, 0, "shift-cmd/ctrl-G moves to previous match")
+
+let oldCaseSensitive = inlinePanel.caseSensitive
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyC, mods: {AltPressed}))
+assertEq(inlinePanel.caseSensitive, not oldCaseSensitive, "alt-C toggles case sensitivity")
+
+discard inlinePanel.handleInput(addr editor, Event(kind: KeyDownEvent, key: KeyEsc, mods: {}))
+assertEq(inlinePanel.isVisible, false, "escape closes inline search")
+assertEq(inlinePanel.inline, false, "closing resets inline presentation")
+
+inlinePanel.findText = "needle"
+inlinePanel.matches.setLen(0)
+inlinePanel.currentMatchIndex = -1
+inlinePanel.findNext(addr editor)
+assertEq(inlinePanel.currentMatchIndex, 0, "first next does not skip first match")
+
+inlinePanel.show(addr editor)
+assertEq(inlinePanel.inline, false, "sidebar search uses sidebar presentation")
+inlinePanel.showInline(addr editor)
+inlinePanel.findText = "custom query"
+inlinePanel.showInline(addr editor)
+assertEq(inlinePanel.findText, "custom query", "refocusing inline search preserves query")
 
 echo "All search panel tests passed!"
