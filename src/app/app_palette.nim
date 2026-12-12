@@ -39,7 +39,7 @@ template registerPaletteCommands*(app: untyped): untyped =
   app.commandPalette.registerCommand("view.toggleTerminal", "Toggle Terminal", "Show or hide the terminal", ccView, "Ctrl+T",
     proc() =
       app.showTerminal = not app.showTerminal
-      if app.showTerminal: app.focus = "term" else: app.focus = "editor")
+      if app.showTerminal: app.focus = afTerminal else: app.focus = afEditor)
   app.commandPalette.registerCommand("git.reviewChanges", "Review Changes", "Send local git changes to AI for review", ccGit, "Ctrl+Shift+R",
     proc() = app.reviewChanges())
   app.commandPalette.registerCommand("git.copyOldHunk", "Copy Old Hunk", "Copy the original text of the diff hunk at the cursor line", ccGit, "",

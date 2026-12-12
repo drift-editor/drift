@@ -122,10 +122,10 @@ template buildEditorRoot*(app, layout): Node =
   editorNode.bounds = layout.editor
   editorNode.zIndex = 1
   editorNode.onMouseDown = proc(n: Node, e: Event): bool =
-    app.focus = "editor"
+    app.focus = afEditor
     false
   editorNode.onMouseMove = proc(n: Node, e: Event): bool =
-    app.focus = "editor"
+    app.focus = afEditor
     # MUST return false. If the event is consumed here, app.nim replaces the
     # real MouseMoveEvent with a NoEvent before passing it to SynEdit.draw().
     # SynEdit then never sets probeActive, never resolves probeResult, and
@@ -155,7 +155,7 @@ template buildEditorRoot*(app, layout): Node =
       gitNode.bounds = layout.sidebar
       gitNode.zIndex = 2
       gitNode.onMouseDown = proc(n: Node, e: Event): bool =
-        app.focus = "git"
+        app.focus = afGit
         discard app.gitPanel.handleMouse(e, n.bounds)
         false
       gitNode.onMouseMove = proc(n: Node, e: Event): bool =
@@ -174,7 +174,7 @@ template buildEditorRoot*(app, layout): Node =
       searchNode.bounds = layout.sidebar
       searchNode.zIndex = 2
       searchNode.onMouseDown = proc(n: Node, e: Event): bool =
-        app.focus = "search"
+        app.focus = afSearch
         let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
         return app.searchPanel.handleMouse(ed, e, n.bounds, proc(msg: string) =
           discard app.notificationManager.success(msg))
@@ -195,7 +195,7 @@ template buildEditorRoot*(app, layout): Node =
       debugNode.bounds = layout.sidebar
       debugNode.zIndex = 2
       debugNode.onMouseDown = proc(n: Node, e: Event): bool =
-        app.focus = "debug"
+        app.focus = afDebug
         return app.debugSidebar.handleMouse(e, n.bounds)
       debugNode.onMouseMove = proc(n: Node, e: Event): bool =
         discard app.debugSidebar.handleMouse(e, n.bounds)
@@ -212,7 +212,7 @@ template buildEditorRoot*(app, layout): Node =
       explorerNode.bounds = layout.sidebar
       explorerNode.zIndex = 2
       explorerNode.onMouseDown = proc(n: Node, e: Event): bool =
-        app.focus = "files"
+        app.focus = afFiles
         return app.fileExplorer.handleMouse(e, n.bounds)
       explorerNode.onMouseMove = proc(n: Node, e: Event): bool =
         discard app.fileExplorer.handleMouse(e, n.bounds)
@@ -243,7 +243,7 @@ template buildEditorRoot*(app, layout): Node =
     aiNode.bounds = layout.rightPanel
     aiNode.zIndex = 2
     aiNode.onMouseDown = proc(n: Node, e: Event): bool =
-      app.focus = "aiPanel"
+      app.focus = afAiPanel
       discard app.aiPanel.handleMouse(e, n.bounds)
       false
     aiNode.onMouseMove = proc(n: Node, e: Event): bool =
@@ -266,7 +266,7 @@ template buildEditorRoot*(app, layout): Node =
                            layout.term.w, max(0, layout.term.h - TerminalHeaderHeight))
     termNode.zIndex = 3
     termNode.onMouseDown = proc(n: Node, e: Event): bool =
-      app.focus = "term"
+      app.focus = afTerminal
       false
     termNode.onMouseMove = proc(n: Node, e: Event): bool =
       true
@@ -291,10 +291,10 @@ template buildEditorRoot*(app, layout): Node =
     aiNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.aiPanelVisible = not app.aiPanelVisible
       if app.aiPanelVisible:
-        app.focus = "aiPanel"
+        app.focus = afAiPanel
         app.aiPanel.focused = true
-      elif app.focus == "aiPanel":
-        app.focus = "editor"
+      elif app.focus == afAiPanel:
+        app.focus = afEditor
       true
     aiNode.setCursorStyle(curHand)
     statusNode.addChild(aiNode)
@@ -419,9 +419,9 @@ template buildEditorRoot*(app, layout): Node =
   tabNode.zIndex = 5
   tabNode.onMouseDown = proc(n: Node, e: Event): bool =
     if app.tabBar.handleMouse(point(e.x, e.y), true, e.button):
-      app.focus = "tabs"
+      app.focus = afTabs
     else:
-      app.focus = "editor"
+      app.focus = afEditor
     false
   tabNode.onMouseMove = proc(n: Node, e: Event): bool =
     app.tabBar.handleHover(point(e.x, e.y))
@@ -494,7 +494,7 @@ template buildEditorRoot*(app, layout): Node =
       # Close button (rightmost ~30px)
       if e.x > hdr.x + hdr.w - 30:
         app.showTerminal = false
-        if app.focus == "term": app.focus = "editor"
+        if app.focus == afTerminal: app.focus = afEditor
         return true
       # Tab clicks (left side: three tabs each ~90px wide)
       let tabW = 90

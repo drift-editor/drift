@@ -33,7 +33,7 @@ template initCommands*(app: untyped): untyped =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
          app.buffers[app.currentBuffer].diffPath.len > 0:
         app.closeBuffer(app.currentBuffer)
-        app.focus = "editor"
+        app.focus = afEditor
       elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.closeBuffer(app.currentBuffer)
 
@@ -67,7 +67,7 @@ template initCommands*(app: untyped): untyped =
     app.commands.bindKey({CtrlPressed}, KeyT, "view.toggleTerminal")
     app.commands.register("view.toggleTerminal") do ():
       app.showTerminal = not app.showTerminal
-      app.focus = if app.showTerminal: "term" else: "editor"
+      app.focus = if app.showTerminal: afTerminal else: afEditor
 
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyG, "view.toggleGit")
     app.commands.register("view.toggleGit") do ():
@@ -91,10 +91,10 @@ template initCommands*(app: untyped): untyped =
     app.commands.register("view.toggleAIPanel") do ():
       app.aiPanelVisible = not app.aiPanelVisible
       if app.aiPanelVisible:
-        app.focus = "aiPanel"
+        app.focus = afAiPanel
         app.aiPanel.focused = true
-      elif app.focus == "aiPanel":
-        app.focus = "editor"
+      elif app.focus == afAiPanel:
+        app.focus = afEditor
 
     # Command palette
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyP, "workbench.showCommands")

@@ -25,6 +25,17 @@ import app_layout, app_cursors, event_router, app_tree, app_commands, app_palett
 import ../ui/diff_view
 
 type
+  AppFocus = enum
+    afEditor
+    afFiles
+    afGit
+    afSearch
+    afDebug
+    afDebugPanel
+    afAiPanel
+    afTerminal
+    afTabs
+
   Buffer = object
     ed: SynEdit
     path: string
@@ -58,7 +69,7 @@ type
     statusFm: FontMetrics
     tooltipFont: Font
     tooltipFm: FontMetrics
-    focus: string
+    focus: AppFocus
     screen*: AppScreen
     sidebarVisible: bool
     showGitPanel: bool
@@ -241,7 +252,7 @@ include app_ai
 
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
-  var app = App(config: config, initialAiAgent: config.aiAgent, focus: "editor", screen: asWelcome, currentBuffer: -1, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
+  var app = App(config: config, initialAiAgent: config.aiAgent, focus: afEditor, screen: asWelcome, currentBuffer: -1, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
   app.aiPanel.subtitle = aiSubtitle(config)
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
@@ -433,7 +444,7 @@ proc init*(app: App) =
     else:
       app.debugPanel.addOutput("Debug session not ready")
   app.debugPanel.onInputFocus = proc() =
-    app.focus = "debugPanel"
+    app.focus = afDebugPanel
 
   # Debug sidebar
   app.debugSidebar = newDebugSidebar()
@@ -763,7 +774,7 @@ proc run*(app: App) =
        e.kind in {MouseDownEvent, MouseMoveEvent, MouseUpEvent, MouseWheelEvent} and
        editorBounds.contains(point(e.x, e.y)):
       if app.diffView.handleMouse(e):
-        app.focus = "editor"
+        app.focus = afEditor
         discard app.gi.consume()
 
     # 3. Handle window-level events
@@ -789,23 +800,23 @@ proc run*(app: App) =
       elif app.commandPalette.isVisible and app.commandPalette.handleInput(e):
         discard app.gi.consume()
       # Focus-driven sidebar widgets (only when they have focus)
-      elif app.focus == "files" and app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel:
+      elif app.focus == afFiles and app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel:
         if app.fileExplorer.handleInput(e, sidebarBounds):
           discard app.gi.consume()
-      elif app.focus == "git" and app.sidebarVisible and app.showGitPanel:
+      elif app.focus == afGit and app.sidebarVisible and app.showGitPanel:
         if app.gitPanel.handleInput(e):
           discard app.gi.consume()
-      elif app.focus == "search" and app.sidebarVisible and app.showSearchPanel:
+      elif app.focus == afSearch and app.sidebarVisible and app.showSearchPanel:
         let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
         if app.searchPanel.handleInput(ed, e):
           discard app.gi.consume()
-      elif app.focus == "debug" and app.sidebarVisible and app.showDebugPanel:
+      elif app.focus == afDebug and app.sidebarVisible and app.showDebugPanel:
         if app.debugSidebar.handleInput(e):
           discard app.gi.consume()
-      elif app.focus == "aiPanel" and app.aiPanelVisible:
+      elif app.focus == afAiPanel and app.aiPanelVisible:
         if app.aiPanel.handleKey(e):
           discard app.gi.consume()
-      elif app.focus == "debugPanel" and app.bottomPanelTab == "debug":
+      elif app.focus == afDebugPanel and app.bottomPanelTab == "debug":
         if app.debugPanel.handleKey(e):
           discard app.gi.consume()
       # Global commands (Ctrl+T, Ctrl+F, etc.)
@@ -828,13 +839,13 @@ proc run*(app: App) =
           discard app.gi.consume()
         elif app.aiPanelVisible:
           app.aiPanelVisible = false
-          if app.focus == "aiPanel":
-            app.focus = "editor"
+          if app.focus == afAiPanel:
+            app.focus = afEditor
           discard app.gi.consume()
         elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
              app.buffers[app.currentBuffer].diffPath.len > 0:
           app.closeBuffer(app.currentBuffer)
-          app.focus = "editor"
+          app.focus = afEditor
           discard app.gi.consume()
         if app.tooltip.visible:
           app.tooltip.hideTooltip()
@@ -844,20 +855,20 @@ proc run*(app: App) =
       if app.commandPalette.isVisible:
         if app.commandPalette.handleInput(e):
           discard app.gi.consume()
-      elif app.focus == "git" and app.showGitPanel:
+      elif app.focus == afGit and app.showGitPanel:
         if app.gitPanel.handleTextInput(e):
           discard app.gi.consume()
-      elif app.focus == "search" and app.showSearchPanel:
+      elif app.focus == afSearch and app.showSearchPanel:
         let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
         if app.searchPanel.handleInput(ed, e):
           discard app.gi.consume()
-      elif app.focus == "debug" and app.showDebugPanel:
+      elif app.focus == afDebug and app.showDebugPanel:
         if app.debugSidebar.handleInput(e):
           discard app.gi.consume()
-      elif app.focus == "debugPanel" and app.bottomPanelTab == "debug":
+      elif app.focus == afDebugPanel and app.bottomPanelTab == "debug":
         if app.debugPanel.handleTextInput(e):
           discard app.gi.consume()
-      elif app.focus == "aiPanel" and app.aiPanelVisible:
+      elif app.focus == afAiPanel and app.aiPanelVisible:
         if app.aiPanel.handleTextInput(e):
           discard app.gi.consume()
 
@@ -1163,7 +1174,7 @@ proc run*(app: App) =
     if app.aiPanelVisible:
       # Drop the input's focused (accent) border when focus is elsewhere.
       # While focus is on the panel, keep its finer input/messages state intact.
-      if app.focus != "aiPanel":
+      if app.focus != afAiPanel:
         app.aiPanel.focused = false
       app.aiPanel.render(app.uiFont, layout.rightPanel)
 
@@ -1517,7 +1528,7 @@ proc run*(app: App) =
 
     # Diff View (replaces editor when active)
     if isDiffBuffer and app.diffView != nil:
-      app.diffView.render(editorBounds, app.font, app.focus == "editor")
+      app.diffView.render(editorBounds, app.font, app.focus == afEditor)
     elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
       let idx = app.currentBuffer
       if app.buffers[idx].isImage:
@@ -1548,7 +1559,7 @@ proc run*(app: App) =
           edEvent = default Event
 
         # Auto-close pre-processing: intercept before SynEdit sees the event.
-        if app.config.autoCloseBrackets and app.focus == "editor" and
+        if app.config.autoCloseBrackets and app.focus == afEditor and
            not app.buffers[idx].readOnly and not app.gi.isConsumed:
           let acEd = addr app.buffers[idx].ed
           if edEvent.kind == TextInputEvent:
@@ -1582,7 +1593,7 @@ proc run*(app: App) =
               edEvent = default Event
 
         let editorHovered = e.kind == MouseWheelEvent and editorBounds.contains(point(e.x, e.y))
-        let edAct = app.buffers[idx].ed.draw(edEvent, editorBounds, app.focus == "editor" or editorHovered)
+        let edAct = app.buffers[idx].ed.draw(edEvent, editorBounds, app.focus == afEditor or editorHovered)
         case edAct.kind
         of ctrlHover:
           if e.kind == MouseMoveEvent and app.lspThread != nil and app.lspThread.isReady.load(moAcquire) and app.buffers[idx].path.len > 0:
@@ -1720,7 +1731,7 @@ proc run*(app: App) =
       fillRect(rect(termBounds.x + termBounds.w - 1, termBounds.y, 1, termBounds.h), borderC)
 
       # Focus border around entire panel
-      if app.focus == "term":
+      if app.focus == afTerminal:
         let accentC = currentTheme.getColor(tcAccent)
         fillRect(rect(termBounds.x, termBounds.y, termBounds.w, 1), accentC)
         fillRect(rect(termBounds.x, termBounds.y + termBounds.h - 1, termBounds.w, 1), accentC)
@@ -1771,7 +1782,7 @@ proc run*(app: App) =
           if e.y >= termHeaderBounds.y and e.y < termHeaderBounds.y + termHeaderBounds.h:
             termEvent = default Event
         let termHovered = e.kind == MouseWheelEvent and termContentBounds.contains(point(e.x, e.y))
-        let termAct = app.term.draw(termEvent, termContentBounds, app.focus == "term" or termHovered)
+        let termAct = app.term.draw(termEvent, termContentBounds, app.focus == afTerminal or termHovered)
         case termAct.kind
         of openFile:
           if fileExists(termAct.file):
