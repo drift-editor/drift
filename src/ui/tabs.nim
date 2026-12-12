@@ -257,26 +257,3 @@ proc render*(bar: TabBar, font: Font, bounds: Rect) =
     else:
       currentTheme.getColor(tcTextSecondary)
     discard drawText(font, closeTextX, closeTextY, closeText, closeFg, color(0, 0, 0, 0))
-
-# INTEGRATION_NOTES
-# To wire this into src/app/app.nim without modifying that file, create the
-# TabBar in a wrapper module or main entry, then:
-#
-#   var bar = newTabBar()
-#   bar.addTab("1", "untitled")
-#   bar.onTabChange = proc(id: string) =
-#     for i, b in app.buffers:
-#       if $(i) == id: app.switchBuffer(i)
-#   bar.onTabClose = proc(id: string) =
-#     discard bar.removeTab(id)
-#     # also close buffer in app if desired
-#
-# In the frame loop, sync tab titles from app.buffers, then render:
-#   bar.updateTabTitle(id, title)
-#   bar.updateTabModified(id, modified)
-#   bar.render(app.font, app.cells["title"])
-#
-# Pass mouse events:
-#   of MouseDownEvent:
-#     if bar.handleMouse(point(e.x, e.y), true):
-#       e = default Event

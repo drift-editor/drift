@@ -9,7 +9,8 @@ proc applyLspEditsToBuffer(app: App, idx: int, edits: seq[LSPTextEdit]) =
   b.ed.setText(newText)
   b.ed.markChanged()
   b.lastChanged = true
-  app.tabBar.updateTabModified($idx, true)
+  app.updateBufferTab(idx)
+  app.syncDocumentViews()
   if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
     app.lspThread.notifyDidChange(b.path, newText)
 
@@ -126,12 +127,11 @@ proc handleDiagnostics(app: App; msg: JsonNode) =
   let normalizedUri = decodeFileUri(uri)
 
   # Find if this file is open in any buffer
-  var targetIdx = -1
+  var targetIndices: seq[int]
   for i, b in app.buffers:
     if b.path == normalizedUri:
-      targetIdx = i
+      targetIndices.add(i)
       stderr.writeLine("[app] handleDiagnostics: matched buffer " & $i & " path=" & b.path)
-      break
 
   # Parse all diagnostic entries (always do this, even for closed files)
   var parsedEntries: seq[DiagnosticEntry] = @[]
@@ -159,8 +159,8 @@ proc handleDiagnostics(app: App; msg: JsonNode) =
   app.diagPanel.update(uri, parsedEntries)
 
   # Apply markers only for open buffers
-  if targetIdx >= 0:
-    let text = app.buffers[targetIdx].ed.fullText()
+  if targetIndices.len > 0:
+    let text = app.buffers[targetIndices[0]].ed.fullText()
     # Precompute line-start offsets to avoid O(lines) scans per diagnostic
     var lineStarts = @[0]
     for i, ch in text:
@@ -196,8 +196,9 @@ proc handleDiagnostics(app: App; msg: JsonNode) =
           diagMarkers.add((a, b, color(243, 139, 168, 80)))
         diagLines.add(startLine)
 
-    app.lastDiagLines[targetIdx] = diagLines
-    app.bufferMarkers[targetIdx].setMarkers(msDiagnostic, diagMarkers)
-    applyMarkers(app.buffers[targetIdx].ed, app.bufferMarkers[targetIdx])
-    applyLineDecorations(app, targetIdx)
+    for targetIdx in targetIndices:
+      app.lastDiagLines[targetIdx] = diagLines
+      app.bufferMarkers[targetIdx].setMarkers(msDiagnostic, diagMarkers)
+      applyMarkers(app.buffers[targetIdx].ed, app.bufferMarkers[targetIdx])
+      applyLineDecorations(app, targetIdx)
 

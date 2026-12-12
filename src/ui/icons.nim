@@ -44,6 +44,8 @@ type
     iiSend
     iiStop
     iiBook
+    iiSplitHorizontal
+    iiSplitVertical
 
 var iconImages: Table[IconId, uirelays.screen.Image]
 const IconSize = 16
@@ -90,6 +92,8 @@ proc iconFileName(id: IconId): string =
   of iiSend: "send.svg"
   of iiStop: "stop.svg"
   of iiBook: "book.svg"
+  of iiSplitHorizontal: "split-horizontal.svg"
+  of iiSplitVertical: "split-vertical.svg"
   of iiNone: ""
 
 proc loadIcons*() =

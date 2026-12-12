@@ -17,7 +17,7 @@ import ../core/search_history
 import ../core/debug_types
 import ../core/recent_files
 import ../core/keybindings as kb
-import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close]
+import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, pane_tree]
 import ../utils/text
 import ../utils/file_watcher
 import ../utils/file
@@ -37,6 +37,9 @@ type
     afTabs
 
   Buffer = object
+    id: int
+    documentId: int
+    syncedCacheId: int
     ed: SynEdit
     path: string
     isImage: bool
@@ -46,6 +49,7 @@ type
     readOnly: bool
     diffPath: string  ## For diff buffers: the file being diffed
     diffStaged: bool  ## For diff buffers: whether diffing against staged
+    diffView: DiffView
     lastEditTick: int
     lastSaveTick: int
     lastChanged: bool
@@ -132,6 +136,12 @@ type
     # Buffers
     buffers: seq[Buffer]
     currentBuffer: int
+    editorTree: EditorPaneNode
+    activePaneId: int
+    nextPaneId: int
+    nextBufferId: int
+    paneTabBars: Table[int, TabBar]
+    draggingSplit: EditorPaneNode
     recentFiles: seq[RecentFileEntry]
 
     # Marker management (parallel to buffers)
@@ -219,17 +229,25 @@ proc renderTitleBarButtons(app: App) =
       else: iiNone
     drawIcon(iconId, bx + (TitleBarButtonWidth - 16) div 2, (TopBarHeight - 16) div 2)
 
+  let actionIcons = [iiSplitHorizontal, iiSplitVertical]
+  for i, iconId in actionIcons:
+    let bx = app.width - (EditorActionButtonCount - i) * TitleBarButtonWidth
+    let bounds = rect(bx, 0, TitleBarButtonWidth, TopBarHeight)
+    if bounds.contains(point(app.mouseX, app.mouseY)):
+      fillRect(bounds, color(255, 255, 255, 20))
+    drawIcon(iconId, bx + (TitleBarButtonWidth - 16) div 2, (TopBarHeight - 16) div 2)
+
 proc setTheme*(app: App, name: string) =
   if name.len == 0:
     return
   setTheme(loadThemeByName(name))
   for i in 0 ..< app.buffers.len:
     app.buffers[i].ed.theme = app.editorTheme()
+    if app.buffers[i].diffView != nil:
+      app.buffers[i].diffView.leftEd.theme = driftSyneditTheme()
+      app.buffers[i].diffView.rightEd.theme = driftSyneditTheme()
+      app.buffers[i].diffView.applyDecorations()
   app.term.ed.theme = driftSyneditTheme()
-  if app.diffView != nil:
-    app.diffView.leftEd.theme = driftSyneditTheme()
-    app.diffView.rightEd.theme = driftSyneditTheme()
-    app.diffView.applyDecorations()
 
 proc saveAppConfig(app: App) =
   ## Persist config but keep the originally-loaded default agent,
@@ -262,7 +280,7 @@ proc showInlineSearch*(app: App) =
   app.focus = afSearch
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
-  var app = App(config: config, initialAiAgent: config.aiAgent, focus: afEditor, screen: asWelcome, currentBuffer: -1, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
+  var app = App(config: config, initialAiAgent: config.aiAgent, focus: afEditor, screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
   app.aiPanel.subtitle = aiSubtitle(config)
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
@@ -334,11 +352,13 @@ proc clearPendingHover(app: App) =
 include app_lang
 include app_status
 include app_buffers
+include app_panes
 include app_lsp
 include app_git
 
 
 include app_debug
+include app_editor
 
 # Forward declarations for public API procs defined after init.
 proc openFile*(app: App, path: string): bool
@@ -387,18 +407,8 @@ proc init*(app: App) =
   setIconScale(layout.scaleX)
   loadIcons()
 
-  # Tab bar
-  app.tabBar = newTabBar()
-  app.tabBar.onTabChange = proc(id: string) =
-    try:
-      app.switchBuffer(parseInt(id))
-    except ValueError:
-      discard
-  app.tabBar.onTabClose = proc(id: string) =
-    try:
-      app.closeBuffer(parseInt(id))
-    except ValueError:
-      discard
+  # Editor pane tab bars
+  app.tabBar = app.ensurePaneTabBar(0)
 
   # File explorer
   app.fileExplorer = newFileExplorer()
@@ -721,13 +731,11 @@ proc run*(app: App) =
 
     let layout = computeLayout(app.width, app.height, app.sidebarVisible, app.showTerminal, app.terminalHeight, app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
     let sidebarBounds = layout.sidebar
+    let editorLayout = app.editorLayoutFor(layout.editor)
     let inlineSearchVisible = app.searchPanel.isVisible and app.searchPanel.inline
-    let inlineSearchBounds = rect(layout.editor.x, layout.editor.y, layout.editor.w, InlineSearchHeight)
-    let editorBounds = if inlineSearchVisible:
-      rect(layout.editor.x, layout.editor.y + InlineSearchHeight,
-           layout.editor.w, max(0, layout.editor.h - InlineSearchHeight))
-    else:
-      layout.editor
+    let inlineSearchBounds = app.inlineSearchBoundsFor(editorLayout)
+    let editorBounds = app.paneEditorBounds(editorLayout, app.activePaneId)
+    app.syncDocumentViews()
     let termBounds = layout.term
     let statusBounds = layout.status
     let termHeaderBounds = layout.termHeader
@@ -923,7 +931,8 @@ proc run*(app: App) =
               b.ed.setText(text.replace("\L", "\c\L"))
             b.ed.markChanged()
             b.lastChanged = true
-            app.tabBar.updateTabModified($app.currentBuffer, true)
+            app.updateBufferTab(app.currentBuffer)
+            app.syncDocumentViews()
             app.updateTitle()
             app.updateStatus()
             discard app.gi.consume()
@@ -1007,13 +1016,7 @@ proc run*(app: App) =
                   for i, b in app.buffers:
                     if b.path == path:
                       app.buffers[i].path = newPath
-                      app.tabBar.clearTabs()
-                      for j, buf in app.buffers:
-                        let name = if buf.path.len > 0: buf.path.extractFilename else: "untitled"
-                        discard app.tabBar.addTab($(j), name)
-                      if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-                        discard app.tabBar.setActiveTab($app.currentBuffer)
-                      break
+                      app.updateBufferTab(i)
                   app.fileExplorer.refresh()
                 except CatchableError as err:
                   discard app.notificationManager.error("Failed to rename: " & err.msg)
@@ -1105,7 +1108,7 @@ proc run*(app: App) =
                 app.aiPanel.onNewSession())
             app.contextMenu.showAt(e.x, e.y)
             discard app.gi.consume()
-        elif app.currentBuffer >= 0 and editorBounds.contains(point(e.x, e.y)):
+        elif app.currentBuffer >= 0 and app.paneEditorBounds(editorLayout, app.activePaneId).contains(point(e.x, e.y)):
           app.contextMenu.clear()
           let hasSelection = app.buffers[app.currentBuffer].ed.getSelectedText().len > 0
           if hasSelection:
@@ -1120,6 +1123,8 @@ proc run*(app: App) =
           discard app.gi.consume()
 
     if e.kind == MouseMoveEvent:
+      if app.draggingSplit != nil:
+        app.resizeDraggedSplit(editorLayout, e.x, e.y)
       if app.sidebarDragging:
         let delta = e.x - app.sidebarDragStartX
         app.sidebarWidth = clamp(app.sidebarWidth + delta, 120, app.width - 200)
@@ -1157,11 +1162,14 @@ proc run*(app: App) =
       app.sidebarDragging = false
       app.aiPanelDragging = false
       app.terminalDragging = false
+      app.draggingSplit = nil
 
     # Centralized cursor reconciliation keeps cursor state correct even when
     # UI changes via keyboard (without a mouse-move event).
     var desiredCursor = curDefault
-    if app.sidebarDragging or app.aiPanelDragging:
+    if app.draggingSplit != nil:
+      desiredCursor = if app.draggingSplit.orientation == soHorizontal: curSizeWE else: curSizeNS
+    elif app.sidebarDragging or app.aiPanelDragging:
       desiredCursor = curSizeWE
     elif app.terminalDragging:
       desiredCursor = curSizeNS
@@ -1180,9 +1188,14 @@ proc run*(app: App) =
     # Title bar buttons
     renderTitleBarButtons(app)
 
-    # Tabs
-    let tabsBounds = rect(TabBarStartX, 0, max(0, app.width - TabBarStartX), TopBarHeight)
-    app.tabBar.render(app.uiFont, tabsBounds)
+    # Editor groups render their own tab bars below the title bar.
+    for paneEntry in editorLayout.panes:
+      let bar = app.ensurePaneTabBar(paneEntry.paneId)
+      bar.render(app.uiFont, app.paneTabsBounds(editorLayout, paneEntry.paneId))
+
+    for splitEntry in editorLayout.splits:
+      let b = splitEntry.bounds
+      fillRect(rect(b.x, b.y, b.w, b.h), currentTheme.getColor(tcBorder))
 
     if inlineSearchVisible:
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
@@ -1225,7 +1238,7 @@ proc run*(app: App) =
                 app.buffers[i].ed.loadFromFile(path)
                 app.buffers[i].lastSaveTick = getTicks()
                 app.buffers[i].lastChanged = false
-                app.tabBar.updateTabModified($i, false)
+                app.updateBufferTab(i)
                 if i == app.currentBuffer:
                   app.updateTitle()
                   app.updateStatus()
@@ -1239,7 +1252,7 @@ proc run*(app: App) =
                       app.externalChangeSuppressed.excl(path)
                     if not wasSuppressed:
                       let reloadPath = path
-                      let bufferIdx = i
+                      let bufferId = b.id
                       let filename = reloadPath.extractFilename
                       let dlg = newDialog("File Changed Externally", filename & " has changed on disk. Reload and discard your changes?", app.uiFont)
                       dlg.buttons = @[
@@ -1248,11 +1261,12 @@ proc run*(app: App) =
                       ]
                       dlg.onResult = proc(res: DialogResult) =
                         app.externalChangePending.excl(reloadPath)
-                        if res == drOk and bufferIdx >= 0 and bufferIdx < app.buffers.len and app.buffers[bufferIdx].path == reloadPath:
+                        let bufferIdx = app.bufferIndexById(bufferId)
+                        if res == drOk and bufferIdx >= 0 and app.buffers[bufferIdx].path == reloadPath:
                           app.buffers[bufferIdx].ed.loadFromFile(reloadPath)
                           app.buffers[bufferIdx].lastSaveTick = getTicks()
                           app.buffers[bufferIdx].lastChanged = false
-                          app.tabBar.updateTabModified($bufferIdx, false)
+                          app.updateBufferTab(bufferIdx)
                           if bufferIdx == app.currentBuffer:
                             app.updateTitle()
                             app.updateStatus()
@@ -1295,9 +1309,11 @@ proc run*(app: App) =
         if resp.kind == lmkReady:
           app.lspStarting = false
           stderr.writeLine("[app] LSP ready, notifying didOpen for all open " & app.lspLanguage & " buffers")
+          var notifiedPaths: seq[string]
           for b in app.buffers:
-            if languageIdFor(b.path) == app.lspLanguage:
+            if languageIdFor(b.path) == app.lspLanguage and b.path notin notifiedPaths:
               app.lspThread.notifyDidOpen(b.path, b.ed.fullText())
+              notifiedPaths.add(b.path)
         else:
           pending.add(resp)
       for resp in pending:
@@ -1561,177 +1577,8 @@ proc run*(app: App) =
       else:
         discard
 
-    # Diff View (replaces editor when active)
-    if isDiffBuffer and app.diffView != nil:
-      app.diffView.render(editorBounds, app.font, app.focus == afEditor)
-    elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-      let idx = app.currentBuffer
-      if app.buffers[idx].isImage:
-        # Draw image centered in editor bounds, preserving aspect ratio
-        let b = app.buffers[idx]
-        if b.image.int != 0:
-          let availW = editorBounds.w.float
-          let availH = editorBounds.h.float
-          let imgW = b.imageWidth.float
-          let imgH = b.imageHeight.float
-          var drawW = imgW
-          var drawH = imgH
-          if imgW > availW or imgH > availH:
-            let scaleW = availW / imgW
-            let scaleH = availH / imgH
-            let scale = min(scaleW, scaleH)
-            drawW = imgW * scale
-            drawH = imgH * scale
-          let dstX = editorBounds.x + int((availW - drawW) / 2)
-          let dstY = editorBounds.y + int((availH - drawH) / 2)
-          drawImage(b.image, rect(0, 0, b.imageWidth, b.imageHeight),
-                    rect(dstX, dstY, int(drawW), int(drawH)))
-      else:
-        var edEvent = e
-        if app.gi.isConsumed:
-          # If any node in the tree consumed the event (e.g. editorNode.onMouseMove
-          # wrongly returning true), SynEdit receives NoEvent and cannot probe.
-          edEvent = default Event
-
-        # Auto-close pre-processing: intercept before SynEdit sees the event.
-        if app.config.autoCloseBrackets and app.focus == afEditor and
-           not app.buffers[idx].readOnly and not app.gi.isConsumed:
-          let acEd = addr app.buffers[idx].ed
-          if edEvent.kind == TextInputEvent:
-            var text = ""
-            for c in edEvent.text:
-              if c == '\0': break
-              text.add c
-            if text.len == 1:
-              let ch = text[0]
-              if shouldSkipOver(acEd[], ch):
-                # Already sitting on this closer 锟?advance cursor past it.
-                acEd[].gotoPos(acEd[].cursor + 1)
-                edEvent = default Event
-              elif shouldAutoClose(acEd[], ch):
-                let closing = pairClose(ch)
-                if closing != '\0':
-                  let insertPos = acEd[].cursor
-                  acEd[].insertText($ch & $closing)
-                  acEd[].gotoPos(insertPos + 1)
-                  edEvent = default Event
-          elif edEvent.kind == KeyDownEvent and edEvent.key == KeyBackspace and
-               edEvent.mods == {}:
-            if shouldDeletePair(acEd[]):
-              # Delete both opener (before cursor) and closer (after cursor).
-              let pos = acEd[].cursor
-              var full = acEd[].fullText()
-              if pos > 0 and pos < full.len:
-                full = full[0 ..< pos - 1] & full[pos + 1 .. ^1]
-                acEd[].setText(full)
-                acEd[].gotoPos(pos - 1)
-              edEvent = default Event
-
-        let editorHovered = e.kind == MouseWheelEvent and editorBounds.contains(point(e.x, e.y))
-        let edAct = app.buffers[idx].ed.draw(edEvent, editorBounds, app.focus == afEditor or editorHovered)
-        case edAct.kind
-        of ctrlHover:
-          if e.kind == MouseMoveEvent and app.lspThread != nil and app.lspThread.isReady.load(moAcquire) and app.buffers[idx].path.len > 0:
-            let lang = languageIdFor(app.buffers[idx].path)
-            if lang == app.lspLanguage and app.lspServerForLanguage(lang).len > 0:
-              if edAct.pos != app.hoverPendingPos:
-                app.hoverPendingPos = edAct.pos
-                let (line, col) = bufferPosToLineCol(app.buffers[idx].ed.fullText(), edAct.pos)
-                app.hoverPendingLine = line
-                app.hoverPendingCol = col
-                app.hoverPendingTick = getTicks() + 400
-                stderr.writeLine("[app] ctrlHover pending: pos=" & $edAct.pos & " line=" & $line & " col=" & $col)
-        of ctrlClick:
-          if app.lspThread != nil and app.lspThread.isReady.load(moAcquire) and app.buffers[idx].path.len > 0:
-            let lang = languageIdFor(app.buffers[idx].path)
-            if lang == app.lspLanguage and app.lspServerForLanguage(lang).len > 0:
-              let (line, col) = bufferPosToLineCol(app.buffers[idx].ed.fullText(), edAct.pos)
-              app.lspThread.requestDefinition(app.buffers[idx].path, line, col)
-        of noAction:
-          if e.kind == MouseMoveEvent:
-            # Mouse moved off a hoverable symbol: drop delayed trigger only.
-            # Keep any in-flight request so valid responses can still arrive.
-            app.clearPendingHover()
-
-        # Update buffer lines for sticky scroll and color highlighting
-        let ed = app.buffers[idx].ed
-        let cid = ed.cacheId
-        if cid != app.lastColorScanCacheIds[idx]:
-          app.lastColorScanCacheIds[idx] = cid
-          let full = ed.fullText()
-          app.bufferLines[idx] = full.splitLinesKeep()
-          let colors = scanColorHighlights(full)
-          app.bufferMarkers[idx].setMarkers(msColorHighlight, colors)
-          applyMarkers(app.buffers[idx].ed, app.bufferMarkers[idx])
-          applyLineDecorations(app, idx)
-
-        # Sync dirty state for tab modified indicator and title bar
-        if app.buffers[idx].ed.changed != app.buffers[idx].lastChanged:
-          app.buffers[idx].lastChanged = app.buffers[idx].ed.changed
-          app.tabBar.updateTabModified($idx, app.buffers[idx].ed.changed)
-          if idx == app.currentBuffer:
-            app.updateTitle()
-            app.updateStatus()
-        if app.buffers[idx].ed.changed:
-          app.buffers[idx].lastEditTick = getTicks()
-
-        # Sticky scroll overlay
-        let sticky = computeStickyLines(app.bufferLines[idx], ed.firstLine, 5)
-        if sticky.len > 0:
-          let lineH = fontLineSkip(app.font)
-          let gutterW = if ed.showLineNumbers: ed.spaceForLines() else: 0
-          let stickyBg = currentTheme.getColor(tcBackground)
-          let stickyBorder = currentTheme.getColor(tcBorder)
-          let lineNumC = currentTheme.getColor(tcTextSecondary)
-          for i, sl in sticky:
-            let y = editorBounds.y + i * lineH
-            let textX = editorBounds.x + gutterW + 4
-            fillRect(rect(editorBounds.x, y, editorBounds.w, lineH), stickyBg)
-            fillRect(rect(editorBounds.x, y + lineH - 1, editorBounds.w, 1), stickyBorder)
-            if ed.showLineNumbers:
-              discard drawText(app.font, editorBounds.x + 2, y + 2, $(sl.line + 1), lineNumC, color(0, 0, 0, 0))
-            # Draw with character-by-character syntax highlighting
-            let textColor = currentTheme.getColor(tcText)
-            drawHighlightedLine(app.font, textX, y + 2, sl.text, ed.theme, textColor)
-
-        # Git diff indicators on scrollbar
-        let hasScrollBar = ed.span > 0 and ed.span.Natural <= app.bufferLines[idx].len
-        if hasScrollBar and app.lastDiffLines[idx].len > 0:
-          let trackX = editorBounds.x + editorBounds.w - ScrollBarWidth
-          let trackH = editorBounds.h.float
-          let totalLines = app.bufferLines[idx].len + ed.span
-          if totalLines > 0:
-            let markerW = ScrollBarWidth - 4
-            let markerX = trackX + 2
-            for dl in app.lastDiffLines[idx]:
-              let lineRatio = clamp(dl.line.float / totalLines.float, 0.0, 1.0)
-              let markerY = editorBounds.y + int(lineRatio * trackH)
-              let markerH = max(2, int(trackH / totalLines.float))
-              let markerColor = case dl.kind
-                of 'A': currentTheme.getColor(tcSuccess)
-                of 'M': currentTheme.getColor(tcWarning)
-                of 'D': currentTheme.getColor(tcError)
-                else: currentTheme.getColor(tcTextSecondary)
-              fillRect(rect(markerX, markerY, markerW, markerH), markerColor)
-
-          # Redraw the scrollbar grip on top so the handle stays visible above
-          # the git diff colors. Geometry mirrors SynEdit.scrollGrip.
-          let lineH = fontLineSkip(app.font)
-          let contentH = float(totalLines * lineH)
-          let gripTrackH = float(editorBounds.h - 2)
-          let ratio = float(editorBounds.h) / contentH
-          let gripH = clamp(int(gripTrackH * ratio), 20, int(gripTrackH))
-          let scrollArea = gripTrackH - float(gripH)
-          let maxScroll = float(max(0, app.bufferLines[idx].len - max(ed.span, 1)))
-          let posRatio = if maxScroll > 0: float(ed.firstLine) / maxScroll else: 0.0
-          let gripY = clamp(int(scrollArea * posRatio) + editorBounds.y + 1,
-                            editorBounds.y + 1, editorBounds.y + editorBounds.h - gripH - 1)
-          let gripRect = rect(trackX, gripY, ScrollBarWidth - 2, gripH)
-          fillRect(gripRect, currentTheme.getColor(tcTextSecondary))
-    else:
-      if app.screen == asWorkspace:
-        discard drawText(app.font, editorBounds.x + 12, editorBounds.y + 12,
-                         "No file open", color(150, 150, 150), color(0, 0, 0, 0))
+    for paneEntry in editorLayout.panes:
+      app.renderEditorPane(paneEntry, editorLayout, e, app.gi.isConsumed)
 
     # Delayed hover trigger
     if app.lspThread != nil and app.lspThread.isReady.load(moAcquire) and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and app.buffers[app.currentBuffer].path.len > 0 and

@@ -11,8 +11,8 @@ const
   TerminalMaxHeight* = 600
   RightPanelWidth* = 280
   TitleBarButtonCount* = 4
+  EditorActionButtonCount* = 2
   TitleBarButtonWidth* = 40
-  TabBarStartX* = 200
 
 type
   AppLayout* = object

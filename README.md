@@ -15,6 +15,7 @@ A lightweight IDE/text editor written in Nim, built on [uirelays](https://github
 - **Fast & Lightweight**: Minimal dependencies, quick startup
 - **Syntax Highlighting**: Nim, C, C++, JavaScript, Python, Rust, Java, C#, XML, HTML, Markdown
 - **File Explorer**: Sidebar directory tree with git status indicators
+- **Split Editors**: Horizontal and vertical panes with independent tabs and synchronized file views
 - **Git Integration**: Status panel, changed file list, diff viewer
 - **Side-by-Side Diff**: Open changed files as tabs with "Previous / Current" panes
 - **LSP Support**: Hover, go-to-definition, diagnostics (nimlangserver / nimsuggest)
@@ -128,6 +129,11 @@ nim c -d:release -o:drift src/drift.nim
 | `Ctrl+Shift+F` | Find in workspace |
 | `Ctrl+B` | Toggle sidebar |
 | `Ctrl+G` | Go to line |
+| `Ctrl+F2` | Split editor right |
+| `Ctrl+Shift+F2` | Split editor down |
+| `Ctrl+Alt+Left / Right` | Focus previous / next editor pane |
+| `Ctrl+Alt+M` | Move active tab to next pane |
+| `Ctrl+Alt+W` | Close active editor pane |
 | `Ctrl+\`` | Toggle terminal |
 | `F5` | Start debugging |
 | `F9` | Toggle breakpoint |

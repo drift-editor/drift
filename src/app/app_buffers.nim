@@ -6,6 +6,16 @@ proc updateBreakpointMarkers(app: App; idx: int)
 proc loadDiffContent(app: App; path: string; staged: bool)
 proc lspExeFor(serverName: string): string
 proc saveBuffer(app: App, idx: int; silent: bool = false): bool
+proc addAppBuffer(app: App; buffer: Buffer): int
+proc cloneBufferIntoPane(app: App; sourceIdx, paneId: int): int
+proc rebuildPaneTabs(app: App; paneId: int)
+proc updateBufferTab(app: App; idx: int)
+proc focusPane(app: App; paneId: int)
+proc bufferIndexById(app: App; bufferId: int): int
+proc paneIdForBuffer(app: App; bufferId: int): int
+proc activePaneNode(app: App): EditorPaneNode
+proc ensurePaneTabBar(app: App; paneId: int): TabBar
+proc syncDocumentViews(app: App)
 
 proc showWelcome*(app: App) =
   app.screen = asWelcome
@@ -19,16 +29,22 @@ proc hideWelcome*(app: App) =
 
 proc switchBuffer(app: App, idx: int) =
   if idx >= 0 and idx < app.buffers.len:
+    let bufferId = app.buffers[idx].id
+    let ownerPaneId = app.paneIdForBuffer(bufferId)
+    if ownerPaneId >= 0 and ownerPaneId != app.activePaneId:
+      app.focusPane(ownerPaneId)
+    let node = app.activePaneNode()
+    if node != nil:
+      node.pane.addBuffer(bufferId)
+      app.tabBar = app.ensurePaneTabBar(node.pane.id)
     app.currentBuffer = idx
+    app.diffView = app.buffers[idx].diffView
     app.updateStatus()
     app.updateTitle()
     app.updateBreakpointMarkers(idx)
-    # Update tab bar active state
-    discard app.tabBar.setActiveTab($idx)
-    # Hide welcome screen when switching to a buffer
+    discard app.tabBar.setActiveTab($bufferId)
     if app.screen == asWelcome:
       app.hideWelcome()
-    # If switching to a diff buffer, refresh its content
     let b = app.buffers[idx]
     if b.diffPath.len > 0:
       app.loadDiffContent(b.diffPath, b.diffStaged)
@@ -44,42 +60,55 @@ proc closeBuffer(app: App, idx: int) =
   if idx < 0 or idx >= app.buffers.len:
     return
 
-  # Remember closed tab so it can be reopened.
   let b = app.buffers[idx]
+  let bufferId = b.id
+  let closedPath = b.path
+  let ownerPaneId = app.paneIdForBuffer(bufferId)
+  let previousActiveBufferId = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+    app.buffers[app.currentBuffer].id
+  else:
+    -1
   if b.path.len > 0 and app.config.closedTabHistorySize > 0:
     app.closedTabs.add(ClosedTabInfo(path: b.path, line: b.ed.currentLine, col: b.ed.currentCol))
     if app.closedTabs.len > app.config.closedTabHistorySize:
       app.closedTabs.delete(0)
 
-  # Notify LSP that the document is closed (keeps diagnostics in panel
-  # for the user to browse even after the file is closed).
-  let closedPath = app.buffers[idx].path
-  if closedPath.len > 0 and app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
+  if ownerPaneId >= 0:
+    let owner = app.editorTree.findPaneNode(ownerPaneId)
+    discard owner.pane.removeBuffer(bufferId)
+
+  var otherViewExists = false
+  for i, other in app.buffers:
+    if i != idx and other.path == closedPath:
+      otherViewExists = true
+      break
+  if closedPath.len > 0 and not otherViewExists and
+     app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
     app.lspThread.notifyDidClose(closedPath)
-  
-  # Note: uirelays backends do not implement freeImage (drawRelays.freeImage
-  # is nil), so we skip it to avoid SIGSEGV. Images are small and released
-  # on process exit anyway.
+
   app.buffers.delete(idx)
   app.bufferMarkers.delete(idx)
   app.lastColorScanCacheIds.delete(idx)
   app.lastDiagLines.delete(idx)
   app.lastDiffLines.delete(idx)
   app.bufferLines.delete(idx)
-  if app.buffers.len == 0:
-    app.currentBuffer = -1
+  app.lastBracketBuffer = -1
+  if ownerPaneId >= 0:
+    app.rebuildPaneTabs(ownerPaneId)
+
+  let activeId = if ownerPaneId == app.activePaneId:
+    let owner = app.editorTree.findPaneNode(ownerPaneId)
+    if owner == nil: -1 else: owner.pane.activeBufferId
+  else:
+    previousActiveBufferId
+  app.currentBuffer = app.bufferIndexById(activeId)
+  if app.currentBuffer >= 0:
+    app.switchBuffer(app.currentBuffer)
+  else:
+    app.focusPane(app.activePaneId)
     if app.searchPanel.inline:
       app.searchPanel.hide(nil)
       app.focus = afEditor
-  else:
-    app.switchBuffer(min(idx, app.buffers.high))
-  # Rebuild tabs
-  app.tabBar.clearTabs()
-  for i, b in app.buffers:
-    let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
-    discard app.tabBar.addTab($i, name)
-  if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-    discard app.tabBar.setActiveTab($app.currentBuffer)
 
 
 proc showDiffView*(app: App; path: string; staged: bool = false) =
@@ -88,23 +117,17 @@ proc showDiffView*(app: App; path: string; staged: bool = false) =
   if not gitcmd.isGitRepository(repoRoot):
     discard app.notificationManager.warning("Not a git repository")
     return
-  # Reuse existing diff buffer for this file if present
-  for i, b in app.buffers:
-    if b.diffPath == path and b.diffStaged == staged:
-      app.switchBuffer(i)
-      return
-  # Create a new diff buffer
+  let active = app.activePaneNode()
+  if active != nil:
+    for bufferId in active.pane.bufferIds:
+      let i = app.bufferIndexById(bufferId)
+      if i >= 0 and app.buffers[i].diffPath == path and app.buffers[i].diffStaged == staged:
+        app.switchBuffer(i)
+        return
   var ed = createSynEdit(app.font, app.editorTheme())
-  app.buffers.add(Buffer(
-    ed: ed, path: path, readOnly: true,
+  let idx = app.addAppBuffer(Buffer(
+    documentId: -1, ed: ed, path: path, readOnly: true,
     diffPath: path, diffStaged: staged))
-  app.bufferMarkers.add(initBufferMarkers())
-  app.lastColorScanCacheIds.add(0)
-  app.lastDiagLines.add(@[])
-  app.lastDiffLines.add(@[])
-  app.bufferLines.add(@[])
-  let idx = app.buffers.high
-  discard app.tabBar.addTab($idx, path.extractFilename)
   app.switchBuffer(idx)
   app.loadDiffContent(path, staged)
   if app.tooltip.visible: app.tooltip.hideTooltip()
@@ -176,10 +199,18 @@ proc applyLineDecorations(app: App; idx: int) =
 
 
 proc openBuffer(app: App, path: string): int =
+  let active = app.activePaneNode()
+  if active != nil:
+    for bufferId in active.pane.bufferIds:
+      let i = app.bufferIndexById(bufferId)
+      if i >= 0 and app.buffers[i].path == path:
+        app.switchBuffer(i)
+        return i
   for i, b in app.buffers:
     if b.path == path:
-      app.switchBuffer(i)
-      return i
+      result = app.cloneBufferIntoPane(i, app.activePaneId)
+      app.switchBuffer(result)
+      return result
   # Image files bypass binary check
   let isImg = path.len > 0 and isImageFile(path)
   if path.len > 0 and not isImg and isBinaryFile(path):
@@ -200,17 +231,9 @@ proc openBuffer(app: App, path: string): int =
       imgW = 0
       imgH = 0
     var ed = createSynEdit(app.font, app.editorTheme())
-    app.buffers.add(Buffer(
-      ed: ed, path: path, isImage: true, image: img,
+    result = app.addAppBuffer(Buffer(
+      documentId: -1, ed: ed, path: path, isImage: true, image: img,
       imageWidth: imgW, imageHeight: imgH))
-    app.bufferMarkers.add(initBufferMarkers())
-    app.lastColorScanCacheIds.add(0)
-    app.lastDiagLines.add(@[])
-    app.lastDiffLines.add(@[])
-    app.bufferLines.add(@[])
-    result = app.buffers.high
-    let name = path.extractFilename
-    discard app.tabBar.addTab($result, name)
     app.switchBuffer(result)
     app.buffers[result].lastSaveTick = getTicks()
     return result
@@ -224,17 +247,9 @@ proc openBuffer(app: App, path: string): int =
       ed.loadFromFile(path)
     except CatchableError as err:
       discard app.notificationManager.error("Failed to load " & path.extractFilename & ": " & err.msg)
-  app.buffers.add(Buffer(ed: ed, path: path))
-  app.bufferMarkers.add(initBufferMarkers())
-  app.lastColorScanCacheIds.add(0)
-  app.lastDiagLines.add(@[])
-  app.lastDiffLines.add(@[])
-  app.bufferLines.add(@[])
-  result = app.buffers.high
+  result = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: path))
   if path.len > 0:
     app.lastDiffLines[result] = getDiffLines(path)
-  let name = if path.len > 0: path.extractFilename else: "untitled"
-  discard app.tabBar.addTab($result, name)
   app.switchBuffer(result)
   app.buffers[result].lastSaveTick = getTicks()
 
@@ -257,14 +272,7 @@ proc newBuffer(app: App) =
   ed.showLineNumbers = app.config.showLineNumbers
   ed.lang = langNim
   ed.tabSize = app.config.tabSize
-  app.buffers.add(Buffer(ed: ed, path: "", isImage: false))
-  app.bufferMarkers.add(initBufferMarkers())
-  app.lastColorScanCacheIds.add(0)
-  app.lastDiagLines.add(@[])
-  app.lastDiffLines.add(@[])
-  app.bufferLines.add(@[])
-  let idx = app.buffers.high
-  discard app.tabBar.addTab($idx, "untitled")
+  let idx = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: "", isImage: false))
   app.switchBuffer(idx)
   app.buffers[idx].lastSaveTick = getTicks()
 
@@ -285,6 +293,7 @@ proc saveAsDialog*(app: App) =
   let res = show(di)
   if res.isNone: return
   let path = res.get()
+  app.buffers[app.currentBuffer].documentId = app.buffers[app.currentBuffer].id
   app.buffers[app.currentBuffer].path = path
   try:
     app.buffers[app.currentBuffer].ed.saveToFile(path)
@@ -296,11 +305,8 @@ proc saveAsDialog*(app: App) =
   app.buffers[app.currentBuffer].lastSaveTick = getTicks()
   app.updateTitle()
   app.updateStatus()
-  app.tabBar.clearTabs()
-  for i, b in app.buffers:
-    let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
-    discard app.tabBar.addTab($i, name)
-  discard app.tabBar.setActiveTab($app.currentBuffer)
+  app.rebuildPaneTabs(app.activePaneId)
+  app.updateBufferTab(app.currentBuffer)
   # Notify LSP about the new file path
   if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
     let lang = languageIdFor(path)
@@ -353,12 +359,16 @@ proc loadDiffContent(app: App; path: string; staged: bool) =
       newText = readFile(fullPath)
     except CatchableError:
       discard
-  if app.diffView == nil:
-    app.diffView = newDiffView(app.font, driftSyneditTheme())
-    app.diffView.onClose = proc() =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let idx = app.currentBuffer
+  if app.buffers[idx].diffView == nil:
+    app.buffers[idx].diffView = newDiffView(app.font, driftSyneditTheme())
+    app.buffers[idx].diffView.onClose = proc() =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         if app.buffers[app.currentBuffer].diffPath.len > 0:
           app.closeBuffer(app.currentBuffer)
+  app.diffView = app.buffers[idx].diffView
   app.diffView.oldPath = path
   app.diffView.newPath = path
   app.diffView.setText(oldText, newText)
@@ -399,6 +409,14 @@ proc saveBuffer(app: App, idx: int; silent: bool = false): bool =
     discard app.notificationManager.success("Saved " & b.path.extractFilename)
   app.lastDiffLines[idx] = getDiffLines(b.path)
   app.buffers[idx].lastSaveTick = getTicks()
+  app.updateBufferTab(idx)
+  for i in 0 ..< app.buffers.len:
+    if i != idx and app.buffers[i].documentId == b.documentId:
+      app.buffers[i].ed.saveToFile(b.path)
+      app.buffers[i].lastSaveTick = getTicks()
+      app.buffers[i].lastChanged = false
+      app.lastDiffLines[i] = app.lastDiffLines[idx]
+      app.updateBufferTab(i)
   if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
     let lang = languageIdFor(b.path)
     if app.lspServerForLanguage(lang).len > 0:

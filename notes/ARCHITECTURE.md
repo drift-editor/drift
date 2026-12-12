@@ -130,7 +130,8 @@ drift.nim main()
 
 - **Window**: width, height, focus string
 - **Fonts**: 5 font slots (editor, UI, terminal, status, tooltip) + metrics
-- **Buffers**: `seq[Buffer]` with tab bar index. Each Buffer wraps a `SynEdit`
+- **Buffers**: `seq[Buffer]` with stable buffer IDs and shared document IDs. Each Buffer wraps an independent `SynEdit` view
+- **Editor Panes**: Recursive horizontal/vertical split tree; each pane owns its tab order and active buffer
 - **Panels**: sidebar, git, search, debug, terminal, AI, diagnostics
 - **Threads**: LSP, AI, DAP thread handles + message channels
 - **Overlays**: command palette, theme selector, dialogs, tooltips

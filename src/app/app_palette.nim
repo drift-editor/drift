@@ -56,6 +56,18 @@ template registerPaletteCommands*(app: untyped): untyped =
       if app.showGitPanel:
         app.sidebarVisible = true
         app.gitPanel.updateRepository())
+  app.commandPalette.registerCommand("editor.splitRight", "Split Editor Right", "Open a synchronized view of the active buffer in a pane to the right", ccView, "Ctrl+F2",
+    proc() = app.splitActiveEditor(soHorizontal))
+  app.commandPalette.registerCommand("editor.splitDown", "Split Editor Down", "Open a synchronized view of the active buffer in a pane below", ccView, "Ctrl+Shift+F2",
+    proc() = app.splitActiveEditor(soVertical))
+  app.commandPalette.registerCommand("editor.focusNextPane", "Focus Next Editor Pane", "Focus the next editor pane", ccView, "Ctrl+Alt+Right",
+    proc() = app.focusNextEditor())
+  app.commandPalette.registerCommand("editor.focusPreviousPane", "Focus Previous Editor Pane", "Focus the previous editor pane", ccView, "Ctrl+Alt+Left",
+    proc() = app.focusPreviousEditor())
+  app.commandPalette.registerCommand("editor.moveTabNextPane", "Move Tab to Next Pane", "Move the active tab to the next editor pane", ccView, "Ctrl+Alt+M",
+    proc() = app.moveActiveTabToNextPane())
+  app.commandPalette.registerCommand("editor.closePane", "Close Editor Pane", "Close the active pane and its tabs", ccView, "Ctrl+Alt+W",
+    proc() = app.closeActivePane())
   app.commandPalette.registerCommand("view.toggleProblems", "Toggle Problems Panel", "Show the Problems panel in the bottom panel", ccView, "Ctrl+Shift+M",
     proc() =
       app.showTerminal = true
@@ -216,7 +228,7 @@ template registerPaletteCommands*(app: untyped): untyped =
                 app.buffers[app.currentBuffer].path = newPath
                 app.buffers[app.currentBuffer].lastSaveTick = getTicks()
                 app.buffers[app.currentBuffer].lastChanged = false
-                app.tabBar.updateTabModified($app.currentBuffer, false)
+                app.updateBufferTab(app.currentBuffer)
                 app.updateTitle()
                 app.updateStatus()
                 app.addRecentFile(newPath)

@@ -98,6 +98,19 @@ template initCommands*(app: untyped): untyped =
     app.commands.register("git.copyNewHunk") do (): app.copyNewHunk()
     app.commands.register("git.revertHunk") do (): app.revertCurrentHunk()
 
+    app.commands.bindKey({CtrlPressed}, KeyF2, "editor.splitRight")
+    app.commands.register("editor.splitRight") do (): app.splitActiveEditor(soHorizontal)
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyF2, "editor.splitDown")
+    app.commands.register("editor.splitDown") do (): app.splitActiveEditor(soVertical)
+    app.commands.bindKey({CtrlPressed, AltPressed}, KeyRight, "editor.focusNextPane")
+    app.commands.register("editor.focusNextPane") do (): app.focusNextEditor()
+    app.commands.bindKey({CtrlPressed, AltPressed}, KeyLeft, "editor.focusPreviousPane")
+    app.commands.register("editor.focusPreviousPane") do (): app.focusPreviousEditor()
+    app.commands.bindKey({CtrlPressed, AltPressed}, KeyM, "editor.moveTabNextPane")
+    app.commands.register("editor.moveTabNextPane") do (): app.moveActiveTabToNextPane()
+    app.commands.bindKey({CtrlPressed, AltPressed}, KeyW, "editor.closePane")
+    app.commands.register("editor.closePane") do (): app.closeActivePane()
+
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyM, "view.toggleProblems")
     app.commands.register("view.toggleProblems") do ():
       app.showTerminal = true

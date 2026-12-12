@@ -117,30 +117,71 @@ template buildEditorRoot*(app, layout): Node =
   root.bounds = layout.screen
   root.zIndex = 0
 
-  # Editor node
-  let editorNode = newNode("editor")
-  editorNode.bounds = if app.searchPanel.isVisible and app.searchPanel.inline:
-    rect(layout.editor.x, layout.editor.y + InlineSearchHeight,
-         layout.editor.w, max(0, layout.editor.h - InlineSearchHeight))
-  else:
-    layout.editor
-  editorNode.zIndex = 1
-  editorNode.onMouseDown = proc(n: Node, e: Event): bool =
-    app.focus = afEditor
-    false
-  editorNode.onMouseMove = proc(n: Node, e: Event): bool =
-    # MUST return false. If the event is consumed here, app.nim replaces the
-    # real MouseMoveEvent with a NoEvent before passing it to SynEdit.draw().
-    # SynEdit then never sets probeActive, never resolves probeResult, and
-    # never returns ctrlHover — breaking the entire LSP hover system.
-    false
-  editorNode.setCursorStyle(curIbeam)
-  root.addChild(editorNode)
+  let editorLayout = app.editorLayoutFor(layout.editor)
+  for paneEntry in editorLayout.panes:
+    let paneId = paneEntry.paneId
+    let editorNode = newNode("editor-" & $paneId)
+    editorNode.bounds = app.paneEditorBounds(editorLayout, paneId)
+    editorNode.zIndex = 1
+    editorNode.onMouseDown = proc(n: Node, e: Event): bool =
+      discard app.activatePaneAt(editorLayout, e.x, e.y)
+      app.focus = afEditor
+      false
+    editorNode.onMouseMove = proc(n: Node, e: Event): bool =
+      false
+    editorNode.setCursorStyle(curIbeam)
+    root.addChild(editorNode)
+
+    let tabNode = newNode("tabBar-" & $paneId)
+    tabNode.bounds = app.paneTabsBounds(editorLayout, paneId)
+    tabNode.zIndex = 5
+    tabNode.onMouseDown = proc(n: Node, e: Event): bool =
+      if app.activatePaneAt(editorLayout, e.x, e.y):
+        let bar = app.ensurePaneTabBar(app.activePaneId)
+        if bar.handleMouse(point(e.x, e.y), true, e.button):
+          app.focus = afTabs
+        else:
+          app.focus = afEditor
+      false
+    tabNode.onMouseMove = proc(n: Node, e: Event): bool =
+      for entry in editorLayout.panes:
+        let b = entry.bounds
+        if e.x >= b.x and e.x < b.x + b.w and e.y >= b.y and e.y < b.y + b.h:
+          app.ensurePaneTabBar(entry.paneId).handleHover(point(e.x, e.y))
+      true
+    tabNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
+      for entry in editorLayout.panes:
+        let b = entry.bounds
+        if x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h:
+          if app.ensurePaneTabBar(entry.paneId).hoverCloseTabIndex >= 0:
+            return curHand
+      curDefault)
+    root.addChild(tabNode)
+
+  for splitEntry in editorLayout.splits:
+    let splitNode = newNode("editorSplitter")
+    let b = splitEntry.bounds
+    splitNode.bounds = rect(b.x, b.y, b.w, b.h)
+    splitNode.zIndex = 10
+    splitNode.onMouseDown = proc(n: Node, e: Event): bool =
+      for entry in editorLayout.splits:
+        let sb = entry.bounds
+        if e.x >= sb.x and e.x < sb.x + sb.w and e.y >= sb.y and e.y < sb.y + sb.h:
+          app.draggingSplit = entry.node
+          return true
+      false
+    splitNode.onMouseMove = proc(n: Node, e: Event): bool = true
+    splitNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
+      for entry in editorLayout.splits:
+        let sb = entry.bounds
+        if x >= sb.x and x < sb.x + sb.w and y >= sb.y and y < sb.y + sb.h:
+          return if entry.node.orientation == soHorizontal: curSizeWE else: curSizeNS
+      curDefault)
+    root.addChild(splitNode)
 
   if app.searchPanel.isVisible and app.searchPanel.inline:
     let inlineSearchNode = newNode("inlineSearch")
-    inlineSearchNode.bounds = rect(layout.editor.x, layout.editor.y,
-                                   layout.editor.w, InlineSearchHeight)
+    inlineSearchNode.bounds = app.inlineSearchBoundsFor(editorLayout)
     inlineSearchNode.zIndex = 4
     inlineSearchNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.focus = afSearch
@@ -433,26 +474,6 @@ template buildEditorRoot*(app, layout): Node =
       encNode.setCursorStyle(curHand)
       statusNode.addChild(encNode)
 
-  # Tab bar node
-  let tabNode = newNode("tabBar")
-  tabNode.bounds = rect(TabBarStartX,
-                        layout.topBar.y,
-                        max(0, layout.topBar.w - TabBarStartX),
-                        layout.topBar.h)
-  tabNode.zIndex = 5
-  tabNode.onMouseDown = proc(n: Node, e: Event): bool =
-    if app.tabBar.handleMouse(point(e.x, e.y), true, e.button):
-      app.focus = afTabs
-    else:
-      app.focus = afEditor
-    false
-  tabNode.onMouseMove = proc(n: Node, e: Event): bool =
-    app.tabBar.handleHover(point(e.x, e.y))
-    true
-  tabNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-    if app.tabBar.hoverCloseTabIndex >= 0: curHand else: curDefault)
-  root.addChild(tabNode)
-
   # Title bar buttons node
   let titleNode = newNode("titleBarButtons")
   titleNode.bounds = rect(layout.topBar.x, layout.topBar.y,
@@ -506,6 +527,28 @@ template buildEditorRoot*(app, layout): Node =
     true
   titleNode.setCursorStyle(curHand)
   root.addChild(titleNode)
+
+  let editorActionsNode = newNode("editorActions")
+  editorActionsNode.bounds = rect(
+    max(0, layout.topBar.w - EditorActionButtonCount * TitleBarButtonWidth),
+    0, EditorActionButtonCount * TitleBarButtonWidth, TopBarHeight)
+  editorActionsNode.zIndex = 6
+  editorActionsNode.onMouseDown = proc(n: Node, e: Event): bool =
+    if e.button != LeftButton:
+      return false
+    let actionWidth = EditorActionButtonCount * TitleBarButtonWidth
+    let startX = layout.topBar.w - actionWidth
+    if e.x < startX or e.x >= layout.topBar.w:
+      return false
+    let actionIdx = (e.x - startX) div TitleBarButtonWidth
+    if actionIdx == 0:
+      app.commands.exec("editor.splitRight")
+    else:
+      app.commands.exec("editor.splitDown")
+    true
+  editorActionsNode.onMouseMove = proc(n: Node, e: Event): bool = true
+  editorActionsNode.setCursorStyle(curHand)
+  root.addChild(editorActionsNode)
 
   # Terminal header drag/close node
   if app.showTerminal:

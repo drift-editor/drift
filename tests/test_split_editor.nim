@@ -1,0 +1,95 @@
+include ../src/app/app
+import ../src/core/config as config
+from pixie import newImage
+import pixie/fileformats/svg
+
+proc check(condition: bool; message: string) =
+  if not condition:
+    echo "FAIL: ", message
+    quit(1)
+
+var app = createApp(config.defaultConfig())
+initCommands(app)
+for commandId in ["editor.splitRight", "editor.splitDown", "editor.focusNextPane",
+                  "editor.focusPreviousPane", "editor.moveTabNextPane", "editor.closePane"]:
+  check(app.commands.hasCommand(commandId), commandId & " is registered")
+check(app.commands.keybindings[({CtrlPressed}, KeyF2)] == "editor.splitRight",
+      "split right has a configurable default binding")
+check(app.commands.keybindings[({CtrlPressed, ShiftPressed}, KeyF2)] == "editor.splitDown",
+      "split down has a configurable default binding")
+
+app.font = Font(1)
+app.screen = asWorkspace
+app.statusBar = newStatusBar()
+app.gitPanel = newGitPanel()
+app.diagPanel = newDiagnosticsPanel()
+app.searchPanel = newSearchPanel(Font(0), FontMetrics(), app.config)
+var sourceEditor = createSynEdit(app.font)
+sourceEditor.setText("one\ntwo\nthree")
+let sourceIdx = app.addAppBuffer(Buffer(documentId: -1, ed: sourceEditor, path: "shared.nim"))
+let sourceId = app.buffers[sourceIdx].id
+
+app.currentBuffer = sourceIdx
+app.commands.exec("editor.splitRight")
+check(app.activePaneId == 1, "split focuses the new pane")
+let cloneIdx = app.currentBuffer
+check(cloneIdx > sourceIdx, "clone gets a distinct buffer")
+check(app.buffers[cloneIdx].id != sourceId, "clone gets a stable distinct ID")
+check(app.buffers[cloneIdx].documentId == app.buffers[sourceIdx].documentId,
+      "clone shares the document ID")
+
+app.buffers[cloneIdx].ed.gotoLine(2, 1)
+app.buffers[cloneIdx].ed.firstLine = 1
+app.buffers[cloneIdx].ed.firstLineOffset = 4
+check(app.buffers[cloneIdx].ed.currentLine == 1, "clone initial line")
+app.buffers[sourceIdx].ed.gotoPos(0)
+app.buffers[sourceIdx].ed.insertText("zero\n")
+app.syncDocumentViews()
+
+check(app.buffers[cloneIdx].ed.fullText() == "zero\none\ntwo\nthree",
+      "source edit propagates to clone")
+check(app.buffers[cloneIdx].ed.currentLine == 1, "clone cursor line is preserved")
+check(app.buffers[cloneIdx].ed.currentCol == 1, "clone cursor column is preserved")
+check(app.buffers[cloneIdx].ed.firstLine == 1, "clone scroll position is preserved")
+check(app.buffers[cloneIdx].ed.changed, "propagated edit marks clone dirty")
+
+app.currentBuffer = cloneIdx
+app.buffers[cloneIdx].ed.insertText("!")
+app.syncDocumentViews()
+check(app.buffers[sourceIdx].ed.fullText() == app.buffers[cloneIdx].ed.fullText(),
+      "clone edit propagates back to source")
+
+app.syncDocumentViews()
+check(app.buffers[sourceIdx].ed.fullText() == app.buffers[cloneIdx].ed.fullText(),
+      "repeated synchronization is stable")
+
+let cloneId = app.buffers[cloneIdx].id
+app.commands.exec("editor.moveTabNextPane")
+check(app.activePaneId == 0, "moving tab focuses the destination pane")
+check(app.paneIdForBuffer(cloneId) == 0, "move operation changes tab ownership")
+app.commands.exec("editor.moveTabNextPane")
+check(app.paneIdForBuffer(cloneId) == 1, "tab can be moved back")
+
+app.commands.exec("editor.splitDown")
+check(app.editorTree.paneIds() == @[0, 1, 2], "nested split down adds a third pane")
+let thirdIdx = app.currentBuffer
+check(app.buffers[thirdIdx].documentId == app.buffers[sourceIdx].documentId,
+      "nested split shares the same document")
+app.commands.exec("editor.closePane")
+check(app.editorTree.paneIds() == @[0, 1], "close pane collapses the split")
+check(app.bufferIndexById(cloneId) >= 0, "closing one view preserves its sibling view")
+
+app.focusPane(1)
+app.closeBuffer(app.currentBuffer)
+check(app.currentBuffer == -1, "closing the last tab empties only its pane")
+check(app.buffers.len == 1 and app.buffers[0].id == sourceId,
+      "last sibling buffer retains its stable identity")
+app.focusNextEditor()
+check(app.currentBuffer == 0 and app.activePaneId == 0, "focus navigation reaches remaining editor")
+
+for name in ["split-horizontal.svg", "split-vertical.svg"]:
+  let path = currentSourcePath().parentDir().parentDir() / "resources" / "icons" / "codicons" / name
+  let image = newImage(parseSvg(readFile(path), 16, 16))
+  check(image.width == 16 and image.height == 16, name & " parses at the standard icon size")
+
+echo "split editor synchronization tests passed"
