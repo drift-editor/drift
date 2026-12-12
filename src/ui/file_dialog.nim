@@ -3,6 +3,12 @@
 import std/[strutils, options]
 import tinyfiledialogs
 
+when defined(windows):
+  when defined(vcc):
+    {.passL: "ole32.lib".}
+  else:
+    {.passL: "-lole32".}
+
 type
   DialogKind* = enum
     dkOpenFile
