@@ -87,6 +87,31 @@ check(app.buffers.len == 1 and app.buffers[0].id == sourceId,
 app.focusNextEditor()
 check(app.currentBuffer == 0 and app.activePaneId == 0, "focus navigation reaches remaining editor")
 
+var longLines: seq[string]
+for i in 0 ..< 100:
+  longLines.add("line " & $i)
+app.buffers[0].ed.setText(longLines.join("\n"))
+app.buffers[0].ed.markChanged()
+app.syncDocumentViews()
+app.commands.exec("editor.splitRight")
+let wheelLayout = app.editorLayoutFor(rect(0, 0, 800, 600))
+let inactivePaneId = 0
+let activePaneId = app.activePaneId
+let activeBuffer = app.currentBuffer
+app.buffers[activeBuffer].ed.firstLine = 0
+app.buffers[app.bufferIndexById(app.editorTree.findPaneNode(inactivePaneId).pane.activeBufferId)].ed.firstLine = 0
+fontRelays.getFontMetrics = proc(f: Font): FontMetrics =
+  FontMetrics(ascent: 8, descent: 2, lineHeight: 10)
+app.mouseX = 100
+app.mouseY = 100
+app.focus = afEditor
+app.renderEditorPane(wheelLayout.panes[0], wheelLayout,
+                     Event(kind: MouseWheelEvent, x: 0, y: -1), false)
+let scrolledBuffer = app.bufferIndexById(app.editorTree.findPaneNode(inactivePaneId).pane.activeBufferId)
+check(app.buffers[scrolledBuffer].ed.firstLine > 0, "wheel scrolls the hovered inactive pane")
+check(app.activePaneId == activePaneId, "wheel scrolling does not change pane focus")
+check(app.buffers[activeBuffer].ed.firstLine == 0, "wheel does not scroll the non-hovered active pane")
+
 for name in ["split-horizontal.svg", "split-vertical.svg"]:
   let path = currentSourcePath().parentDir().parentDir() / "resources" / "icons" / "codicons" / name
   let image = newImage(parseSvg(readFile(path), 16, 16))

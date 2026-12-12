@@ -34,7 +34,7 @@ proc renderEditorPane(app: App; paneEntry: PaneLayoutEntry; editorLayout: Editor
                 rect(dstX, dstY, int(drawW), int(drawH)))
   else:
     var edEvent = e
-    let editorHovered = e.kind == MouseWheelEvent and bounds.contains(point(e.x, e.y))
+    let editorHovered = e.kind == MouseWheelEvent and bounds.contains(point(app.mouseX, app.mouseY))
     if giConsumed or (not isActive and not editorHovered):
       edEvent = default Event
 
