@@ -73,7 +73,7 @@ proc restartLSP(app: App, serverName: string) =
     app.lspThread.shutdown()
     app.lspThread = nil
   app.lspStarting = false
-  # Clear diagnostics 鈥?both editor decorations and the panel store
+  # Clear diagnostics — both editor decorations and the panel store
   for i in 0 ..< app.lastDiagLines.len:
     app.lastDiagLines[i] = @[]
     if i < app.bufferMarkers.len:

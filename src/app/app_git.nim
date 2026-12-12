@@ -32,14 +32,14 @@ proc reviewChanges*(app: App) =
   prompt.add("Branch: " & branch & "\n\n")
   prompt.add("Changed files:\n" & fileList & "\n")
   prompt.add("Use the following tools to explore files and diffs as needed:\n")
-  prompt.add("- `fs/read_text_file` 鈥?read the full content of any file (pass absolute path as `\"path\"`)\n")
-  prompt.add("- `git/get_file_diff` 鈥?get the diff for a specific file (pass absolute path as `\"path\"`)\n")
-  prompt.add("- `git/get_diff` 鈥?get the full working tree diff (pass `\"repoRoot\": \"" & repoRoot & "\"`)\n\n")
+  prompt.add("- `fs/read_text_file` — read the full content of any file (pass absolute path as `\"path\"`)\n")
+  prompt.add("- `git/get_file_diff` — get the diff for a specific file (pass absolute path as `\"path\"`)\n")
+  prompt.add("- `git/get_diff` — get the full working tree diff (pass `\"repoRoot\": \"" & repoRoot & "\"`)\n\n")
   prompt.add("Please review thoroughly. Provide:\n")
-  prompt.add("1. **Summary** 鈥?what changed at a high level\n")
-  prompt.add("2. **Issues** 鈥?bugs, anti-patterns, or concerns (with line references)\n")
-  prompt.add("3. **Suggestions** 鈥?specific improvements with reasoning\n")
-  prompt.add("4. **Approval status** 鈥?Approve / Request changes / Needs discussion\n")
+  prompt.add("1. **Summary** — what changed at a high level\n")
+  prompt.add("2. **Issues** — bugs, anti-patterns, or concerns (with line references)\n")
+  prompt.add("3. **Suggestions** — specific improvements with reasoning\n")
+  prompt.add("4. **Approval status** — Approve / Request changes / Needs discussion\n")
 
   app.aiPanelVisible = true
   if app.aiThread == nil:

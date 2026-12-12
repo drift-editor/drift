@@ -252,7 +252,7 @@ proc updateTitle(app: App) =
   if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
     let b = app.buffers[app.currentBuffer]
     let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
-    let prefix = if b.ed.changed: "鈥?" else: ""
+    let prefix = if b.ed.changed: "• " else: ""
     setWindowTitle(prefix & name & " - Drift")
   else:
     setWindowTitle("Drift")
