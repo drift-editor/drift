@@ -282,8 +282,13 @@ type
     bounds*: Rect
     font*: Font
     onResult*: proc(confirmed: bool, text: string)
+    cursorPos*: int
+    selectionStart*: int
+    selectionEnd*: int
     cursorVisible: bool
     lastBlinkTick: int
+    selectionAnchor: int
+    selecting: bool
 
 proc newInputDialog*(title, prompt: string, font: Font): InputDialog =
   InputDialog(
@@ -293,7 +298,12 @@ proc newInputDialog*(title, prompt: string, font: Font): InputDialog =
     isVisible: false,
     bounds: rect(0, 0, 400, 140),
     font: font,
-    onResult: nil
+    onResult: nil,
+    cursorPos: 0,
+    selectionStart: 0,
+    selectionEnd: 0,
+    selectionAnchor: 0,
+    selecting: false
   )
 
 proc centerOnScreen*(dialog: InputDialog, screenWidth, screenHeight: int) =
@@ -302,17 +312,95 @@ proc centerOnScreen*(dialog: InputDialog, screenWidth, screenHeight: int) =
 
 proc show*(dialog: InputDialog) =
   dialog.isVisible = true
+  dialog.cursorPos = dialog.text.len
+  dialog.selectionStart = dialog.cursorPos
+  dialog.selectionEnd = dialog.cursorPos
+  dialog.selectionAnchor = dialog.cursorPos
+  dialog.selecting = false
   dialog.cursorVisible = true
   dialog.lastBlinkTick = getTicks()
 
 proc hide*(dialog: InputDialog) =
   dialog.isVisible = false
+  dialog.selecting = false
+
+proc hasSelection(dialog: InputDialog): bool =
+  dialog.selectionStart < dialog.selectionEnd
+
+proc resetBlink(dialog: InputDialog) =
+  dialog.cursorVisible = true
+  dialog.lastBlinkTick = getTicks()
+
+proc setCursor(dialog: InputDialog, pos: int, extendSelection = false) =
+  dialog.cursorPos = clamp(pos, 0, dialog.text.len)
+  if extendSelection:
+    dialog.selectionStart = min(dialog.selectionAnchor, dialog.cursorPos)
+    dialog.selectionEnd = max(dialog.selectionAnchor, dialog.cursorPos)
+  else:
+    dialog.selectionAnchor = dialog.cursorPos
+    dialog.selectionStart = dialog.cursorPos
+    dialog.selectionEnd = dialog.cursorPos
+  dialog.resetBlink()
+
+proc previousRuneBoundary(text: string, bytePos: int): int =
+  if bytePos <= 0:
+    return 0
+  var previous = 0
+  var offset = 0
+  for rune in text.toRunes():
+    offset += ($rune).len
+    if offset >= bytePos:
+      return previous
+    previous = offset
+  previous
+
+proc nextRuneBoundary(text: string, bytePos: int): int =
+  if bytePos >= text.len:
+    return text.len
+  var offset = 0
+  for rune in text.toRunes():
+    offset += ($rune).len
+    if offset > bytePos:
+      return offset
+  text.len
+
+proc replaceSelection(dialog: InputDialog, text: string) =
+  let start = dialog.selectionStart
+  let newText = dialog.text[0 ..< start] & text & dialog.text[dialog.selectionEnd .. ^1]
+  dialog.text = newText
+  dialog.setCursor(start + text.len)
+
+proc deleteSelection(dialog: InputDialog) =
+  dialog.replaceSelection("")
+
+proc inputRect(dialog: InputDialog): Rect =
+  let titleH = measureText(dialog.font, dialog.title).h
+  let promptH = measureText(dialog.font, dialog.prompt).h
+  let inputY = dialog.bounds.y + 16 + titleH + 8 + promptH + 12
+  rect(dialog.bounds.x + 16, inputY, dialog.bounds.w - 32, 28)
+
+proc cursorAtX(dialog: InputDialog, x: int): int =
+  let textX = dialog.inputRect.x + 4
+  if x <= textX:
+    return 0
+  if x >= textX + measureText(dialog.font, dialog.text).w:
+    return dialog.text.len
+  var bytePos = 0
+  for rune in dialog.text.toRunes():
+    let nextPos = bytePos + ($rune).len
+    let leftWidth = measureText(dialog.font, dialog.text[0 ..< bytePos]).w
+    let rightWidth = measureText(dialog.font, dialog.text[0 ..< nextPos]).w
+    if x - textX < (leftWidth + rightWidth) div 2:
+      return bytePos
+    bytePos = nextPos
+  dialog.text.len
 
 proc handleInput*(dialog: InputDialog, event: Event): bool =
   if not dialog.isVisible:
     return false
   case event.kind
   of KeyDownEvent:
+    let editMod = when defined(macosx): GuiPressed else: CtrlPressed
     case event.key
     of KeyEsc:
       if dialog.onResult != nil:
@@ -324,43 +412,104 @@ proc handleInput*(dialog: InputDialog, event: Event): bool =
         dialog.onResult(true, dialog.text)
       dialog.hide()
       return true
-    of KeyBackspace:
-      if dialog.text.len > 0:
-        let runes = dialog.text.toRunes()
-        if runes.len > 0:
-          var s = ""
-          for i in 0 ..< runes.len - 1:
-            s.add($runes[i])
-          dialog.text = s
-      dialog.cursorVisible = true
-      dialog.lastBlinkTick = getTicks()
-      return true
-    of KeyV:
-      let pasteMod = when defined(macosx): GuiPressed else: CtrlPressed
-      if pasteMod in event.mods:
-        let text = getClipboardText()
-        if text.len > 0:
-          dialog.text.add(text)
-          dialog.cursorVisible = true
-          dialog.lastBlinkTick = getTicks()
+    of KeyA:
+      if editMod in event.mods:
+        dialog.selectionAnchor = 0
+        dialog.cursorPos = dialog.text.len
+        dialog.selectionStart = 0
+        dialog.selectionEnd = dialog.text.len
+        dialog.resetBlink()
         return true
+    of KeyC:
+      if editMod in event.mods:
+        if dialog.hasSelection:
+          putClipboardText(dialog.text[dialog.selectionStart ..< dialog.selectionEnd])
+        return true
+    of KeyX:
+      if editMod in event.mods:
+        if dialog.hasSelection:
+          putClipboardText(dialog.text[dialog.selectionStart ..< dialog.selectionEnd])
+          dialog.deleteSelection()
+        return true
+    of KeyV:
+      if editMod in event.mods:
+        var text = getClipboardText()
+        while text.len > 0 and text[^1] == '\0':
+          text.setLen(text.len - 1)
+        if text.len > 0:
+          dialog.replaceSelection(text)
+        return true
+    of KeyBackspace:
+      if dialog.hasSelection:
+        dialog.deleteSelection()
+      elif dialog.cursorPos > 0:
+        let start = previousRuneBoundary(dialog.text, dialog.cursorPos)
+        dialog.selectionStart = start
+        dialog.selectionEnd = dialog.cursorPos
+        dialog.deleteSelection()
+      return true
+    of KeyDelete:
+      if dialog.hasSelection:
+        dialog.deleteSelection()
+      elif dialog.cursorPos < dialog.text.len:
+        dialog.selectionStart = dialog.cursorPos
+        dialog.selectionEnd = nextRuneBoundary(dialog.text, dialog.cursorPos)
+        dialog.deleteSelection()
+      return true
+    of KeyLeft:
+      if ShiftPressed in event.mods:
+        dialog.setCursor(previousRuneBoundary(dialog.text, dialog.cursorPos), true)
+      elif dialog.hasSelection:
+        dialog.setCursor(dialog.selectionStart)
+      else:
+        dialog.setCursor(previousRuneBoundary(dialog.text, dialog.cursorPos))
+      return true
+    of KeyRight:
+      if ShiftPressed in event.mods:
+        dialog.setCursor(nextRuneBoundary(dialog.text, dialog.cursorPos), true)
+      elif dialog.hasSelection:
+        dialog.setCursor(dialog.selectionEnd)
+      else:
+        dialog.setCursor(nextRuneBoundary(dialog.text, dialog.cursorPos))
+      return true
+    of KeyHome:
+      dialog.setCursor(0, ShiftPressed in event.mods)
+      return true
+    of KeyEnd:
+      dialog.setCursor(dialog.text.len, ShiftPressed in event.mods)
+      return true
     else:
       discard
   of TextInputEvent:
+    var text = ""
     for c in event.text:
       if c == '\0': break
-      dialog.text.add(c)
-    dialog.cursorVisible = true
-    dialog.lastBlinkTick = getTicks()
+      text.add(c)
+    if text.len > 0 and text != "\b" and text != "\x7F":
+      dialog.replaceSelection(text)
     return true
   of MouseDownEvent:
-    # Click outside = cancel
-    if event.x < dialog.bounds.x or event.x >= dialog.bounds.x + dialog.bounds.w or
-       event.y < dialog.bounds.y or event.y >= dialog.bounds.y + dialog.bounds.h:
-      if dialog.onResult != nil:
-        dialog.onResult(false, dialog.text)
-      dialog.hide()
+    if event.button == LeftButton:
+      # Click outside = cancel
+      if event.x < dialog.bounds.x or event.x >= dialog.bounds.x + dialog.bounds.w or
+         event.y < dialog.bounds.y or event.y >= dialog.bounds.y + dialog.bounds.h:
+        if dialog.onResult != nil:
+          dialog.onResult(false, dialog.text)
+        dialog.hide()
+        return true
+      let bounds = dialog.inputRect
+      if event.x >= bounds.x and event.x < bounds.x + bounds.w and
+         event.y >= bounds.y and event.y < bounds.y + bounds.h:
+        dialog.setCursor(dialog.cursorAtX(event.x), ShiftPressed in event.mods)
+        dialog.selecting = true
+        return true
+  of MouseMoveEvent:
+    if dialog.selecting:
+      dialog.setCursor(dialog.cursorAtX(event.x), true)
       return true
+  of MouseUpEvent:
+    if event.button == LeftButton:
+      dialog.selecting = false
   else:
     discard
   true
@@ -377,19 +526,24 @@ proc render*(dialog: InputDialog, viewportW, viewportH: int) =
   fillRect(rect(dialog.bounds.x + dialog.bounds.w - 1, dialog.bounds.y, 1, dialog.bounds.h), borderC)
   let titleH = measureText(dialog.font, dialog.title).h
   discard drawText(dialog.font, dialog.bounds.x + 16, dialog.bounds.y + 12, dialog.title, currentTheme.getColor(tcText), color(0,0,0,0))
-  let promptH = measureText(dialog.font, dialog.prompt).h
   discard drawText(dialog.font, dialog.bounds.x + 16, dialog.bounds.y + 16 + titleH + 8, dialog.prompt, currentTheme.getColor(tcTextSecondary), color(0,0,0,0))
-  let inputY = dialog.bounds.y + 16 + titleH + 8 + promptH + 12
-  fillRect(rect(dialog.bounds.x + 16, inputY, dialog.bounds.w - 32, 28), currentTheme.getColor(tcBackground))
-  discard drawText(dialog.font, dialog.bounds.x + 20, inputY + 4, dialog.text, currentTheme.getColor(tcText), currentTheme.getColor(tcBackground))
+  let bounds = dialog.inputRect
+  let textX = bounds.x + 4
+  let textY = bounds.y + 4
+  let textH = measureText(dialog.font, "|").h
+  fillRect(bounds, currentTheme.getColor(tcBackground))
+  if dialog.hasSelection:
+    let selectionX = textX + measureText(dialog.font, dialog.text[0 ..< dialog.selectionStart]).w
+    let selectionEndX = textX + measureText(dialog.font, dialog.text[0 ..< dialog.selectionEnd]).w
+    fillRect(rect(selectionX, textY, selectionEndX - selectionX, textH), currentTheme.getColor(tcSelection))
+  discard drawText(dialog.font, textX, textY, dialog.text, currentTheme.getColor(tcText), color(0,0,0,0))
   let ticks = getTicks()
   if ticks - dialog.lastBlinkTick > 500:
     dialog.cursorVisible = not dialog.cursorVisible
     dialog.lastBlinkTick = ticks
-  if dialog.cursorVisible:
-    let textW = measureText(dialog.font, dialog.text).w
-    let cursorX = dialog.bounds.x + 20 + textW
-    fillRect(rect(cursorX, inputY + 4, 2, measureText(dialog.font, "|").h), currentTheme.getColor(tcText))
+  if dialog.cursorVisible and not dialog.hasSelection:
+    let textW = measureText(dialog.font, dialog.text[0 ..< dialog.cursorPos]).w
+    fillRect(rect(textX + textW, textY, 2, textH), currentTheme.getColor(tcText))
   let hint = "Press Enter to confirm, Esc to cancel"
   let hintH = measureText(dialog.font, hint).h
   discard drawText(dialog.font, dialog.bounds.x + 16, dialog.bounds.y + dialog.bounds.h - 12 - hintH, hint, currentTheme.getColor(tcTextSecondary), color(0,0,0,0))
