@@ -1698,6 +1698,7 @@ proc run*(app: App) =
     refresh()
 
 proc cleanup*(app: App) =
+  closeWatcher(app.fileWatcher)
   stopAccessingAllSecurityScopedResources()
   if app.aiThread != nil:
     app.aiThread.shutdown()
