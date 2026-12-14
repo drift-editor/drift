@@ -47,7 +47,12 @@ type
     iiSplitHorizontal
     iiSplitVertical
 
-var iconImages: Table[IconId, uirelays.screen.Image]
+type
+  IconBitmap = ref object
+    pixels: seq[uint32]
+    width, height: int
+
+var iconImages: Table[IconId, IconBitmap]
 const IconSize = 16
 var iconScale: int = 1
 
@@ -113,27 +118,30 @@ proc loadIcons*() =
       let scaledSize = IconSize * iconScale
       let svg = parseSvg(svgData, scaledSize, scaledSize)
       let img = newImage(svg)
-      let handle = screen.createImage(addr img.data[0], img.width, img.height)
-      if handle.int != 0:
-        iconImages[id] = handle
-      else:
-        echo "[icons] failed to load: ", svgPath
+      var pixels = newSeq[uint32](img.width * img.height)
+      for i in 0 ..< pixels.len:
+        let c = img.data[i]
+        pixels[i] = (uint32(c.a) shl 24) or (uint32(c.r) shl 16) or
+                    (uint32(c.g) shl 8) or uint32(c.b)
+      iconImages[id] = IconBitmap(pixels: pixels, width: img.width, height: img.height)
     except CatchableError as e:
       echo "[icons] error loading ", svgPath, ": ", e.msg
 
+proc drawIconBitmap(bitmap: IconBitmap; dst: uirelays.Rect) =
+  if bitmap == nil or bitmap.pixels.len == 0: return
+  let pixels = cast[ptr UncheckedArray[uint32]](addr bitmap.pixels[0])
+  discard screen.drawRGBA(pixels, bitmap.width, bitmap.height, dst,
+                          RGBAFormat.argbPremultiplied)
+
 proc drawIcon*(id: IconId; x, y: int) =
   if id == iiNone or id notin iconImages: return
-  let img = iconImages[id]
-  let srcSize = IconSize * iconScale
-  uirelays.screen.drawImage(img, rect(0, 0, srcSize, srcSize), rect(x, y, IconSize, IconSize))
+  drawIconBitmap(iconImages[id], rect(x, y, IconSize, IconSize))
 
 proc drawIconCentered*(id: IconId; bounds: uirelays.Rect) =
   if id == iiNone or id notin iconImages: return
-  let img = iconImages[id]
   let x = bounds.x + (bounds.w - IconSize) div 2
   let y = bounds.y + (bounds.h - IconSize) div 2
-  let srcSize = IconSize * iconScale
-  uirelays.screen.drawImage(img, rect(0, 0, srcSize, srcSize), rect(x, y, IconSize, IconSize))
+  drawIconBitmap(iconImages[id], rect(x, y, IconSize, IconSize))
 
 proc hasIcon*(id: IconId): bool =
   id in iconImages
