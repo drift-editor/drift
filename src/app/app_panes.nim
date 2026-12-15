@@ -222,21 +222,16 @@ proc closeActivePane(app: App) =
   let node = app.editorTree.findPaneNode(closingId)
   if node == nil:
     return
+  let focusTarget = app.editorTree.nextPaneId(closingId)
   let bufferIds = node.pane.bufferIds
   for bufferId in bufferIds:
-    app.closeBuffer(app.bufferIndexById(bufferId))
-  let remaining = app.editorTree.paneIds()
-  for id in remaining:
-    if id != closingId:
-      app.focusPane(id)
-      break
+    app.closeBuffer(app.bufferIndexById(bufferId), closeEmptyPane = false)
   var newTree = app.editorTree
   discard newTree.removePane(closingId)
   app.editorTree = newTree
   app.paneTabBars.del(closingId)
-  let nextId = app.editorTree.nextPaneId(app.activePaneId)
-  if nextId >= 0:
-    app.focusPane(nextId)
+  if focusTarget >= 0 and app.editorTree.findPaneNode(focusTarget) != nil:
+    app.focusPane(focusTarget)
   else:
     app.currentBuffer = -1
     app.activePaneId = -1

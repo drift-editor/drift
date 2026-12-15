@@ -57,10 +57,11 @@ proc switchBuffer(app: App, idx: int) =
         app.searchPanel.findAll(addr app.buffers[idx].ed)
 
 
-proc closeBuffer(app: App, idx: int) =
+proc closeBuffer(app: App, idx: int; closeEmptyPane = true) =
   if idx < 0 or idx >= app.buffers.len:
     return
 
+  app.comp.dismiss()
   let b = app.buffers[idx]
   let bufferId = b.id
   let closedPath = b.path
@@ -74,9 +75,19 @@ proc closeBuffer(app: App, idx: int) =
     if app.closedTabs.len > app.config.closedTabHistorySize:
       app.closedTabs.delete(0)
 
+  var paneClosed = false
+  var focusTarget = -1
   if ownerPaneId >= 0:
     let owner = app.editorTree.findPaneNode(ownerPaneId)
-    discard owner.pane.removeBuffer(bufferId)
+    if owner != nil:
+      discard owner.pane.removeBuffer(bufferId)
+      if closeEmptyPane and owner.pane.bufferIds.len == 0 and
+         app.editorTree.paneIds().len > 1:
+        paneClosed = true
+        if ownerPaneId == app.activePaneId:
+          let nextId = app.editorTree.nextPaneId(ownerPaneId)
+          if nextId != ownerPaneId:
+            focusTarget = nextId
 
   var otherViewExists = false
   for i, other in app.buffers:
@@ -94,22 +105,41 @@ proc closeBuffer(app: App, idx: int) =
   app.lastDiffLines.delete(idx)
   app.bufferLines.delete(idx)
   app.lastBracketBuffer = -1
-  if ownerPaneId >= 0:
+  if paneClosed:
+    var newTree = app.editorTree
+    discard newTree.removePane(ownerPaneId)
+    app.editorTree = newTree
+    app.paneTabBars.del(ownerPaneId)
+  elif ownerPaneId >= 0:
     app.rebuildPaneTabs(ownerPaneId)
 
-  let activeId = if ownerPaneId == app.activePaneId:
-    let owner = app.editorTree.findPaneNode(ownerPaneId)
-    if owner == nil: -1 else: owner.pane.activeBufferId
+  if paneClosed:
+    if focusTarget >= 0:
+      app.focusPane(focusTarget)
+    else:
+      let activeId = previousActiveBufferId
+      app.currentBuffer = app.bufferIndexById(activeId)
+      if app.currentBuffer >= 0:
+        app.switchBuffer(app.currentBuffer)
+      else:
+        app.focusPane(app.activePaneId)
+        if app.searchPanel.inline:
+          app.searchPanel.hide(nil)
+          app.focus = afEditor
   else:
-    previousActiveBufferId
-  app.currentBuffer = app.bufferIndexById(activeId)
-  if app.currentBuffer >= 0:
-    app.switchBuffer(app.currentBuffer)
-  else:
-    app.focusPane(app.activePaneId)
-    if app.searchPanel.inline:
-      app.searchPanel.hide(nil)
-      app.focus = afEditor
+    let activeId = if ownerPaneId == app.activePaneId:
+      let owner = app.editorTree.findPaneNode(ownerPaneId)
+      if owner == nil: -1 else: owner.pane.activeBufferId
+    else:
+      previousActiveBufferId
+    app.currentBuffer = app.bufferIndexById(activeId)
+    if app.currentBuffer >= 0:
+      app.switchBuffer(app.currentBuffer)
+    else:
+      app.focusPane(app.activePaneId)
+      if app.searchPanel.inline:
+        app.searchPanel.hide(nil)
+        app.focus = afEditor
 
 
 proc showDiffView*(app: App; path: string; staged: bool = false) =

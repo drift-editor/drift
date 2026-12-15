@@ -81,9 +81,11 @@ check(app.bufferIndexById(cloneId) >= 0, "closing one view preserves its sibling
 
 app.focusPane(1)
 app.closeBuffer(app.currentBuffer)
-check(app.currentBuffer == -1, "closing the last tab empties only its pane")
-check(app.buffers.len == 1 and app.buffers[0].id == sourceId,
-      "last sibling buffer retains its stable identity")
+check(app.editorTree.paneIds() == @[0], "closing the last tab collapses its pane")
+check(app.activePaneId == 0, "focus moves to the remaining pane")
+check(app.currentBuffer == 0 and app.buffers[0].id == sourceId,
+      "remaining pane's buffer becomes active")
+check(app.buffers.len == 1, "last sibling buffer retains its stable identity")
 app.focusNextEditor()
 check(app.currentBuffer == 0 and app.activePaneId == 0, "focus navigation reaches remaining editor")
 
@@ -111,6 +113,17 @@ let scrolledBuffer = app.bufferIndexById(app.editorTree.findPaneNode(inactivePan
 check(app.buffers[scrolledBuffer].ed.firstLine > 0, "wheel scrolls the hovered inactive pane")
 check(app.activePaneId == activePaneId, "wheel scrolling does not change pane focus")
 check(app.buffers[activeBuffer].ed.firstLine == 0, "wheel does not scroll the non-hovered active pane")
+
+# Closing the last tab of an inactive pane collapses that pane too, without
+# stealing focus from the active one.
+let activeBufferId = app.buffers[activeBuffer].id
+let inactiveIdx = app.bufferIndexById(app.editorTree.findPaneNode(inactivePaneId).pane.activeBufferId)
+app.closeBuffer(inactiveIdx)
+check(app.editorTree.paneIds() == @[activePaneId], "closing an inactive pane's last tab collapses it")
+check(app.activePaneId == activePaneId, "closing an inactive pane keeps the active pane focused")
+check(app.currentBuffer >= 0 and app.buffers[app.currentBuffer].id == activeBufferId,
+      "active pane's buffer remains current after buffer list shifts")
+check(app.buffers.len == 1, "only the closed inactive buffer is removed")
 
 for name in ["split-horizontal.svg", "split-vertical.svg"]:
   let path = currentSourcePath().parentDir().parentDir() / "resources" / "icons" / "codicons" / name
