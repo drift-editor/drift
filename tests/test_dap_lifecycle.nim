@@ -1,9 +1,63 @@
-import std/os
+import std/[os, json, strutils]
 import chronos
 import ../src/services/dap_client
 
+proc readDapMessage(): JsonNode =
+  var contentLength = 0
+  while true:
+    var line = ""
+    if not stdin.readLine(line):
+      return nil
+    line = line.strip(trailing = true, chars = {'\r', '\n'})
+    if line.len == 0:
+      if contentLength > 0:
+        break
+      continue
+    let lower = line.toLowerAscii()
+    if lower.startsWith("content-length:"):
+      try:
+        contentLength = parseInt(line.split(':', 1)[1].strip())
+      except ValueError:
+        return nil
+  if contentLength <= 0:
+    return nil
+  var body = newString(contentLength)
+  var read = 0
+  while read < contentLength:
+    let n = stdin.readBuffer(addr body[read], contentLength - read)
+    if n <= 0:
+      return nil
+    read += n
+  try:
+    result = parseJson(body)
+  except JsonParsingError:
+    result = nil
+
+proc sendDapMessage(msg: JsonNode) =
+  let data = $msg
+  stdout.write("Content-Length: " & $data.len & "\r\n\r\n" & data)
+  stdout.flushFile()
+
+proc runFakeDapAdapter() =
+  while true:
+    let msg = readDapMessage()
+    if msg == nil:
+      break
+    if msg.getOrDefault("type").getStr("") != "request":
+      continue
+    let seq = msg.getOrDefault("seq").getInt(0)
+    let cmd = msg.getOrDefault("command").getStr("")
+    sendDapMessage(%*{
+      "type": "response",
+      "request_seq": seq,
+      "success": true,
+      "command": cmd
+    })
+    if cmd == "initialize":
+      sendDapMessage(%*{"type": "event", "event": "initialized", "seq": 0})
+
 proc main() {.async.} =
-  let adapterPath = getCurrentDir() / "tests" / "fake_dap_adapter.py"
+  let adapterPath = getAppFilename()
   if not fileExists(adapterPath):
     stderr.writeLine("FAIL: fake adapter not found: " & adapterPath)
     quit(1)
@@ -44,4 +98,7 @@ proc main() {.async.} =
   await client.stopDAP()
   stderr.writeLine("All DAP lifecycle tests passed!")
 
-waitFor main()
+if paramCount() >= 1 and paramStr(1) == "--stdio":
+  runFakeDapAdapter()
+else:
+  waitFor main()
