@@ -1,6 +1,6 @@
 ## File tree data model — pure types and tree traversal, no UI, no filesystem I/O.
 
-import std/[os, sets]
+import std/os
 
 type
   FileNodeType* = enum

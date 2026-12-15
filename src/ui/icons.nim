@@ -1,7 +1,6 @@
 ## Icon system using VS Code Codicons (SVG -> pixie -> PNG -> uirelays Image)
 
 import std/[os, tables, strutils]
-import pixie except drawImage
 import pixie/fileformats/svg
 import uirelays
 
