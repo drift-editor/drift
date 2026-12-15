@@ -54,7 +54,7 @@ jobs:
         run: nimble install -d -y
 
       - name: Install nimpacker
-        run: nimble install -y nimpacker
+        run: nimble install -y https://github.com/nimpacker/nimpacker
 
       - name: Setup nimble paths
         run: nimble setup
