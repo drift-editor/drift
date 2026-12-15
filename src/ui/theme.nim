@@ -194,6 +194,11 @@ proc driftSyneditTheme*(): synTheme.Theme =
   result.fg[synTheme.TokenClass.MarkdownLanguage] = currentTheme.getSyntaxColor(synMarkdownLanguage)
   result.fg[synTheme.TokenClass.Operator] = currentTheme.getSyntaxColor(synOperator)
   result.fg[synTheme.TokenClass.Punctuation] = currentTheme.getSyntaxColor(synPunctuation)
+  result.panelBg = currentTheme.getColor(tcSurface)
+  result.activeLineBg = currentTheme.getColor(tcSurfaceHover)
+  result.actionColor = currentTheme.getColor(tcAccent)
+  result.closeColor = currentTheme.getColor(tcTextSecondary)
+  result.focusColor = currentTheme.getColor(tcAccent)
 
 # INTEGRATION_NOTES
 # This module is a port of src_old_backup/ui/theme.nim to uirelays.

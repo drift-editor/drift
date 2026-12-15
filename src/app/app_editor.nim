@@ -92,7 +92,7 @@ proc renderEditorPane(app: App; paneEntry: PaneLayoutEntry; editorLayout: Editor
           if lang == app.lspLanguage and app.lspServerForLanguage(lang).len > 0:
             let (line, col) = bufferPosToLineCol(app.buffers[idx].ed.fullText(), edAct.pos)
             app.lspThread.requestDefinition(app.buffers[idx].path, line, col)
-      of noAction:
+      of noAction, closeLine, phantomClick:
         if e.kind == MouseMoveEvent:
           app.clearPendingHover()
 
