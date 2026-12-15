@@ -1,0 +1,245 @@
+## Syntax highlighting: token classification across languages, the theme
+## mapping each token class gets, and the language/extension lookup.
+import std/strutils
+import uirelays/[screen, coords, input]
+import ../src/widgets/[synedit, theme]
+import ../src/ui/theme as uiTheme
+import ../src/ui/theme_loader as themeLoader
+
+fontRelays = FontRelays(
+  openFont: proc (path: string; size: int; style: FontStyles;
+                  metrics: var FontMetrics): Font =
+    metrics = FontMetrics(ascent: 12, descent: 4, lineHeight: 16)
+    Font(1),
+  closeFont: proc (f: Font) = discard,
+  getFontMetrics: proc (f: Font): FontMetrics =
+    FontMetrics(ascent: 12, descent: 4, lineHeight: 16),
+  measureText: proc (f: Font; text: string): TextExtent =
+    TextExtent(w: text.len * 8, h: 16),
+  drawText: proc (f: Font; x, y: int; text: string;
+                  fg, bg: Color): TextExtent =
+    TextExtent(w: text.len * 8, h: 16))
+
+drawRelays = DrawRelays(
+  fillRect: proc (r: Rect; color: Color) = discard,
+  drawLine: proc (x1, y1, x2, y2: int; color: Color) = discard,
+  drawPoint: proc (x, y: int; color: Color) = discard,
+  loadImage: proc (path: string): Image = Image(0),
+  freeImage: proc (img: Image) = discard,
+  drawImage: proc (img: Image; src, dst: Rect) = discard)
+
+var m: FontMetrics
+let font = openFont("", 16, m)
+var failures = 0
+
+proc check(name: string; cond: bool; detail = "") =
+  if cond:
+    echo "  PASS  ", name
+  else:
+    inc failures
+    echo "  FAIL  ", name, (if detail.len > 0: "  -- " & detail else: "")
+
+proc classAt(ed: SynEdit; text, needle: string; at = 0;
+             start = 0): TokenClass =
+  let i = text.find(needle, start)
+  doAssert i >= 0, needle
+  ed.tokenClassAt(i + at)
+
+proc expect(ed: SynEdit; text, needle: string; want: TokenClass;
+            at = 0; start = 0) =
+  let got = ed.classAt(text, needle, at, start)
+  check(needle & " -> " & $want, got == want,
+        "got " & $got & " at " & $text.find(needle, start))
+
+proc highlighted(lang: SourceLanguage; text: string): SynEdit =
+  result = createSynEdit(font, defaultTheme())
+  result.lang = lang
+  result.setText(text)
+
+echo "Nim tokens:"
+
+block:
+  let text = "type Foo* = object\n  count*: int\nproc bar*(x: MyType): seq[string] =\n  if x > 0: return result\n  foo(x)\n  let a = a * b\n  # comment\n  discard \"s\"\n"
+  let ed = highlighted(langNim, text)
+  expect(ed, text, "type", TokenClass.Keyword)
+  expect(ed, text, "Foo", TokenClass.Type)
+  expect(ed, text, "*", TokenClass.ExportMark)
+  expect(ed, text, "object", TokenClass.Keyword)
+  expect(ed, text, "count", TokenClass.Identifier)
+  expect(ed, text, "*", TokenClass.ExportMark, start = text.find("count"))
+  expect(ed, text, "int", TokenClass.Builtin)
+  expect(ed, text, "proc", TokenClass.Keyword)
+  expect(ed, text, "bar", TokenClass.ProcName)
+  expect(ed, text, "*", TokenClass.ExportMark, start = text.find("bar"))
+  expect(ed, text, "MyType", TokenClass.Type)
+  expect(ed, text, "seq", TokenClass.Builtin)
+  expect(ed, text, "string", TokenClass.Builtin)
+  expect(ed, text, "if", TokenClass.ControlFlow)
+  expect(ed, text, "return", TokenClass.ControlFlow)
+  expect(ed, text, "result", TokenClass.ControlFlow)
+  expect(ed, text, "foo", TokenClass.ProcName)
+  expect(ed, text, "*", TokenClass.Operator, start = text.find("a = a"))
+  expect(ed, text, "comment", TokenClass.Comment)
+  expect(ed, text, "\"s\"", TokenClass.StringLit)
+
+block:
+  let text = "let x: openArray[int] = @[]\nlet y: uint64 = 1'u64\nlet f = 1.5\n"
+  let ed = highlighted(langNim, text)
+  expect(ed, text, "let", TokenClass.Keyword)
+  expect(ed, text, "x", TokenClass.Identifier)
+  expect(ed, text, "openArray", TokenClass.Builtin)
+  expect(ed, text, "int", TokenClass.Builtin)
+  expect(ed, text, "uint64", TokenClass.Builtin)
+  expect(ed, text, "1'u64", TokenClass.DecNumber)
+  expect(ed, text, "1.5", TokenClass.FloatNumber)
+
+block:
+  let text = "#[ block ]#\n##[ doc ]##\nlet s = \"a\\nb\"\n"
+  let ed = highlighted(langNim, text)
+  expect(ed, text, "#[ block ]#", TokenClass.LongComment)
+  expect(ed, text, "##[ doc ]##", TokenClass.LongComment)
+  expect(ed, text, "\\n", TokenClass.EscapeSequence)
+
+echo "C-like, Python, Rust tokens:"
+
+block:
+  let cText = "int main(void) { if (x) return 0; char c = 'a'; }\nstruct Foo { bool ok; };\n"
+  let ed = highlighted(langC, cText)
+  expect(ed, ed.fullText, "int", TokenClass.Keyword)
+  expect(ed, ed.fullText, "if", TokenClass.ControlFlow)
+  expect(ed, ed.fullText, "return", TokenClass.ControlFlow)
+  expect(ed, ed.fullText, "char", TokenClass.Keyword)
+  expect(ed, ed.fullText, "'a'", TokenClass.CharLit)
+  expect(ed, ed.fullText, "Foo", TokenClass.Type)
+  expect(ed, ed.fullText, "bool", TokenClass.Builtin)
+
+block:
+  let text = "class Foo { int x; };\n#include <stdio.h>\n"
+  let ed = highlighted(langCpp, text)
+  expect(ed, text, "class", TokenClass.Keyword)
+  expect(ed, text, "Foo", TokenClass.Type)
+  expect(ed, text, "#include", TokenClass.Preprocessor)
+
+block:
+  let pyText = "def greet(name: str) -> int:\n    if name: return len(name)\nclass Foo:\n    pass\n"
+  let ed = highlighted(langPython, pyText)
+  expect(ed, pyText, "def", TokenClass.Keyword)
+  expect(ed, pyText, "str", TokenClass.Builtin)
+  expect(ed, pyText, "int", TokenClass.Builtin)
+  expect(ed, pyText, "if", TokenClass.ControlFlow)
+  expect(ed, pyText, "return", TokenClass.ControlFlow)
+  expect(ed, pyText, "len", TokenClass.Builtin)
+  expect(ed, pyText, "class", TokenClass.Keyword)
+  expect(ed, pyText, "Foo", TokenClass.Type)
+
+block:
+  let rsText = "fn main() { let x: Vec<i32> = Vec::new(); if x.len() > 0 { return; } }\n"
+  let ed = highlighted(langRust, rsText)
+  expect(ed, rsText, "fn", TokenClass.Keyword)
+  expect(ed, rsText, "Vec", TokenClass.Builtin)
+  expect(ed, rsText, "i32", TokenClass.Builtin)
+  expect(ed, rsText, "if", TokenClass.ControlFlow)
+  expect(ed, rsText, "return", TokenClass.ControlFlow)
+
+block:
+  let jsText = "function foo(x) { const s = new String(x); return x; }\nclass Foo {}\n"
+  let ed = highlighted(langJs, jsText)
+  expect(ed, jsText, "function", TokenClass.Keyword)
+  expect(ed, jsText, "const", TokenClass.Keyword)
+  expect(ed, jsText, "String", TokenClass.Builtin)
+  expect(ed, jsText, "return", TokenClass.ControlFlow)
+  expect(ed, jsText, "Foo", TokenClass.Type)
+
+block:
+  let csText = "public class Foo { private string name; public bool Ok() { return true; } }\n"
+  let ed = highlighted(langCsharp, csText)
+  expect(ed, csText, "public", TokenClass.Keyword)
+  expect(ed, csText, "class", TokenClass.Keyword)
+  expect(ed, csText, "Foo", TokenClass.Type)
+  expect(ed, csText, "string", TokenClass.Builtin)
+  expect(ed, csText, "bool", TokenClass.Builtin)
+  expect(ed, csText, "return", TokenClass.ControlFlow)
+
+echo "XML/HTML and Markdown tokens:"
+
+block:
+  let text = "<!-- note -->\n<div class=\"hero\">Hello &amp; bye</div>\n<br/>\n<?xml version=\"1.0\"?>\n"
+  let ed = highlighted(langHtml, text)
+  expect(ed, text, "<!-- note -->", TokenClass.LongComment)
+  expect(ed, text, "<div", TokenClass.TagStart)
+  expect(ed, text, "class", TokenClass.Key)
+  expect(ed, text, "\"hero\"", TokenClass.StringLit)
+  expect(ed, text, "Hello", TokenClass.Text)
+  expect(ed, text, "&amp;", TokenClass.Value)
+  expect(ed, text, "</div", TokenClass.TagEnd)
+  expect(ed, text, "<br", TokenClass.TagStart, start = text.find("<br"))
+  expect(ed, text, "/>", TokenClass.TagStandalone, start = text.find("<br"))
+  expect(ed, text, "<?xml", TokenClass.Directive)
+
+block:
+  let text = "# Title\nA [link](https://example.com) and `code`.\n```nim\nlet x: int = 1\n```\n"
+  let ed = highlighted(langMarkdown, text)
+  expect(ed, text, "Title", TokenClass.Keyword)
+  expect(ed, text, "link", TokenClass.Link)
+  expect(ed, text, "code", TokenClass.StringLit)
+  expect(ed, text, "nim", TokenClass.MarkdownLanguage, start = text.find("```"))
+  expect(ed, text, "let", TokenClass.Keyword)
+  expect(ed, text, "int", TokenClass.Builtin)
+
+echo "Language lookup:"
+
+block:
+  check("uppercase nim extension", fileExtToLanguage(".NIM") == langNim)
+  check("nimble is Nim", fileExtToLanguage(".nimble") == langNim)
+  check("tsx is highlighted as JS", fileExtToLanguage(".TSX") == langJs)
+  check("cc is C++", fileExtToLanguage(".cc") == langCpp)
+  check("fence ts maps to JS", strToLanguage("typescript") == langJs)
+  check("unknown stays plain", fileExtToLanguage(".zzz") == langNone)
+
+echo "Theme token colors:"
+
+block:
+  var st = uiTheme.driftSyneditTheme()
+  let defaultC = uiTheme.currentTheme.getSyntaxColor(uiTheme.synDefault)
+  check("Type uses the type color",
+        st.fg[TokenClass.Type] == uiTheme.currentTheme.getSyntaxColor(uiTheme.synType))
+  check("Builtin uses the builtin color",
+        st.fg[TokenClass.Builtin] == uiTheme.currentTheme.getSyntaxColor(uiTheme.synBuiltin))
+  check("Type differs from default text", st.fg[TokenClass.Type] != defaultC)
+  check("Builtin differs from default text", st.fg[TokenClass.Builtin] != defaultC)
+  check("ProcName uses the proc name color",
+        st.fg[TokenClass.ProcName] == uiTheme.currentTheme.getSyntaxColor(uiTheme.synProcName))
+  check("ControlFlow uses the control flow color",
+        st.fg[TokenClass.ControlFlow] == uiTheme.currentTheme.getSyntaxColor(uiTheme.synControlFlow))
+  check("ExportMark uses the export mark color",
+        st.fg[TokenClass.ExportMark] == uiTheme.currentTheme.getSyntaxColor(uiTheme.synExportMark))
+  check("Escape sequences are not default text",
+        st.fg[TokenClass.EscapeSequence] != defaultC)
+  check("Preprocessor is not default text",
+        st.fg[TokenClass.Preprocessor] != defaultC)
+  check("Markdown links are not default text",
+        st.fg[TokenClass.Link] != defaultC)
+  check("Tags are not default text",
+        st.fg[TokenClass.TagStart] != defaultC)
+
+block:
+  # Every shipped YAML theme must define colors that separate types, builtins
+  # and the other highlighter tokens from ordinary text.
+  let names = themeLoader.listAvailableThemes()
+  check("themes found", names.len > 0)
+  for name in names:
+    let t = themeLoader.loadThemeByName(name)
+    let d = t.getSyntaxColor(synDefault)
+    check(name & " type color", t.getSyntaxColor(synType) != d)
+    check(name & " builtin color", t.getSyntaxColor(synBuiltin) != d)
+    check(name & " controlFlow color", t.getSyntaxColor(synControlFlow) != d)
+    check(name & " procName color", t.getSyntaxColor(synProcName) != d)
+    check(name & " exportMark color", t.getSyntaxColor(synExportMark) != d)
+    check(name & " markdownFence color", t.getSyntaxColor(synMarkdownFence) != d)
+
+echo ""
+if failures == 0:
+  echo "All syntax highlighting tests passed!"
+else:
+  echo failures, " failure(s)"
+  quit 1

@@ -15,12 +15,17 @@ const
     "ref", "return", "shl", "shr", "static", "template", "try",
     "tuple", "type", "using", "var", "when", "while", "xor", "yield"]
 
+  NimControlFlow* = ["if", "elif", "else", "case", "of", "when", "while",
+    "for", "break", "continue", "block", "return", "yield", "raise", "try",
+    "except", "finally", "defer"]
+
   NimTypes* = ["int", "int8", "int16", "int32", "int64", "uint", "uint8",
     "uint16", "uint32", "uint64", "float", "float32", "float64",
     "char", "string", "bool", "byte", "seq", "array", "set", "range",
     "openArray", "varargs", "cstring", "pointer", "void", "auto",
-    "untyped", "typed", "clong", "culong", "cchar", "cschar", "cshort",
-    "cint", "csize_t", "cstringArray"]
+    "untyped", "typed", "typedesc", "any", "lent", "owned", "sink",
+    "clong", "culong", "cchar", "cschar", "cshort", "cint", "csize_t",
+    "cstringArray", "true", "false"]
 
 proc isIdentStart*(c: char): bool {.inline.} = 
   c in {'a'..'z', 'A'..'Z', '_'}
@@ -30,10 +35,11 @@ proc isIdentChar*(c: char): bool {.inline.} =
 
 proc tokenColor*(word: string): Color =
   ## Determine the color for an identifier/keyword
+  if word in NimControlFlow: return currentTheme.getSyntaxColor(synControlFlow)
   if word in NimKeywords: return currentTheme.getSyntaxColor(synKeyword)
-  if word in NimTypes: return currentTheme.getSyntaxColor(synType)
+  if word in NimTypes: return currentTheme.getSyntaxColor(synBuiltin)
   if word.len > 0 and word[0] in {'A'..'Z'}: return currentTheme.getSyntaxColor(synType)
-  if word == "result": return currentTheme.getSyntaxColor(synKeyword)
+  if word == "result": return currentTheme.getSyntaxColor(synControlFlow)
   return currentTheme.getColor(tcText)
 
 proc drawHighlightedNimLine*(font: Font; x, y: int; text: string; bg: Color) =

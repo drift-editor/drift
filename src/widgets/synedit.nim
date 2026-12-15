@@ -97,11 +97,11 @@ const
     langMarkdown: {}]
 
 proc fileExtToLanguage*(ext: string): SourceLanguage =
-  case ext
-  of ".nim", ".nims": langNim
-  of ".cpp", ".hpp", ".cxx", ".h": langCpp
+  case ext.toLowerAscii()
+  of ".nim", ".nims", ".nimble": langNim
+  of ".cpp", ".hpp", ".cxx", ".cc", ".h": langCpp
   of ".c": langC
-  of ".js": langJs
+  of ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx": langJs
   of ".java": langJava
   of ".cs": langCsharp
   of ".xml": langXml
@@ -474,6 +474,16 @@ const
     "ptr", "raise", "ref", "return", "shl", "shr", "static",
     "template", "try", "tuple", "type", "using", "var", "when", "while", "with",
     "without", "xor", "yield"]
+  nimControlFlow = ["if", "elif", "else", "case", "of", "when", "while", "for",
+    "break", "continue", "block", "return", "yield", "raise", "try",
+    "except", "finally", "defer"]
+  nimBuiltins = ["int", "int8", "int16", "int32", "int64", "uint", "uint8",
+    "uint16", "uint32", "uint64", "float", "float32", "float64", "bool",
+    "char", "string", "cstring", "cstringArray", "pointer", "void", "auto",
+    "any", "typed", "typedesc", "untyped", "untypedesc", "seq", "array",
+    "set", "range", "openArray", "openarray", "varargs", "lent", "owned",
+    "sink", "byte", "clong", "culong", "cchar", "cschar", "cshort", "cint",
+    "csize_t", "true", "false"]
 
   cKeywords = ["_Bool", "_Complex", "_Imaginary", "auto",
     "break", "case", "char", "const", "continue", "default", "do", "double",
@@ -481,6 +491,10 @@ const
     "long", "register", "restrict", "return", "short", "signed", "sizeof",
     "static", "struct", "switch", "typedef", "union", "unsigned", "void",
     "volatile", "while"]
+  cControlFlow = ["if", "else", "for", "while", "break", "continue", "return",
+    "switch", "case", "default", "goto"]
+  cBuiltins = ["char", "int", "long", "float", "double", "void", "short",
+    "signed", "unsigned", "bool", "size_t"]
 
   cppKeywords = ["asm", "auto", "break", "case", "catch",
     "char", "class", "const", "continue", "default", "delete", "do", "double",
@@ -490,6 +504,13 @@ const
     "sizeof", "static", "struct", "switch", "template", "this", "throw", "true",
     "try", "typedef", "typename", "union", "unsigned", "using", "virtual",
     "void", "volatile", "while"]
+  cppControlFlow = ["if", "else", "switch", "case", "default", "for", "while",
+    "do", "break", "continue", "return", "goto", "try", "catch", "throw"]
+  cppBuiltins = ["bool", "char", "int", "long", "float", "double", "void",
+    "short", "signed", "unsigned", "size_t", "nullptr", "true", "false"]
+  csharpBuiltins = ["bool", "byte", "sbyte", "char", "decimal", "double",
+    "float", "int", "uint", "long", "ulong", "object", "short", "ushort",
+    "string", "void", "var", "dynamic", "nint", "nuint"]
 
   jsKeywords = ["abstract", "arguments", "boolean", "break", "byte",
     "case", "catch", "char", "class", "const", "continue", "debugger",
@@ -501,25 +522,77 @@ const
     "short", "static", "super", "switch", "synchronized",
     "this", "throw", "throws", "transient", "true", "try", "typeof",
     "var", "void", "volatile", "while", "with", "yield"]
+  jsControlFlow = ["if", "else", "for", "while", "break", "continue", "return",
+    "switch", "case", "default", "try", "catch", "finally", "throw"]
+  jsBuiltins = ["true", "false", "null", "undefined", "NaN", "Infinity",
+    "String", "Number", "Boolean", "Object", "Array", "Function", "Symbol",
+    "Promise", "Map", "Set"]
 
   pythonKeywords = ["False", "None", "True", "and", "as", "assert", "async",
     "await", "break", "class", "continue", "def", "del", "elif", "else",
     "except", "finally", "for", "from", "global", "if", "import", "in",
     "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
     "try", "while", "with", "yield"]
+  pythonControlFlow = ["if", "elif", "else", "for", "while", "break", "continue",
+    "try", "except", "finally", "with", "return", "yield", "raise"]
+  pythonBuiltins = ["int", "float", "str", "bool", "list", "dict", "tuple",
+    "set", "frozenset", "bytes", "bytearray", "memoryview", "object",
+    "type", "range", "len", "print", "input", "open", "super"]
 
   rustKeywords = ["as", "break", "const", "continue", "crate", "else", "enum",
     "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop",
     "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
     "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
     "where", "while"]
+  rustControlFlow = ["if", "else", "for", "while", "loop", "break", "continue",
+    "return", "match"]
+  rustBuiltins = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
+    "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str",
+    "String", "Vec", "Option", "Result", "Box", "Rc", "Arc"]
 
   OpChars = {'+', '-', '*', '/', '\\', '<', '>', '!', '?', '^', '.',
              '|', '=', '%', '&', '$', '@', '~', ':', '\x80'..'\xFF'}
 
-proc nimGetKeyword(id: string): TokenClass =
-  for k in nimKeywords:
-    if id == k: return TokenClass.Keyword
+proc contains(a: openArray[string]; val: string): bool =
+  for x in a:
+    if x == val: return true
+  false
+
+proc routineDeclKeyword(buf: ptr SynEdit; start: int): bool =
+  ## Whether the word before `start` (skipping horizontal whitespace) names
+  ## a routine declaration, as in `proc foo*`. A `*` after an ordinary
+  ## identifier (`var x* = 1`) is an export marker on a value, not a proc name.
+  var i = start - 1
+  while i >= 0 and buf[i] in {' ', '\t'}: dec i
+  let stop = i
+  while i >= 0 and buf[i] in Letters: dec i
+  if stop <= i: return false
+  var word = ""
+  for j in i + 1 .. stop: word.add buf[j]
+  word in ["proc", "func", "method", "iterator", "converter", "template",
+           "macro"]
+
+proc classifyNim(id: string; start, pos: int; buf: ptr SynEdit): TokenClass =
+  if nimControlFlow.contains(id): return TokenClass.ControlFlow
+  if nimKeywords.contains(id): return TokenClass.Keyword
+  if nimBuiltins.contains(id): return TokenClass.Builtin
+  if id == "result": return TokenClass.ControlFlow
+  if id.len > 0 and id[0] in {'A'..'Z'}: return TokenClass.Type
+  if id.len > 0 and id[0] in {'a'..'z', '_'}:
+    var lookAhead = pos
+    while lookAhead < buf.len and buf[lookAhead] in {' ', '\t'}: inc lookAhead
+    if lookAhead < buf.len and buf[lookAhead] == '(':
+      return TokenClass.ProcName
+    if lookAhead < buf.len and buf[lookAhead] == '*' and
+       routineDeclKeyword(buf, start):
+      return TokenClass.ProcName
+  TokenClass.Identifier
+
+proc classifyClike(id: string; keywords, controlFlow, builtins: openArray[string]): TokenClass =
+  if controlFlow.contains(id): return TokenClass.ControlFlow
+  if keywords.contains(id): return TokenClass.Keyword
+  if builtins.contains(id): return TokenClass.Builtin
+  if id.len > 0 and id[0] in {'A'..'Z'}: return TokenClass.Type
   TokenClass.Identifier
 
 proc nimMultilineComment(g: var GeneralTokenizer; pos: int;
@@ -618,13 +691,21 @@ proc nimNextToken(g: var GeneralTokenizer) =
       while pos < g.buf.len and g.buf[pos] in {' ', '\x09'..'\x0D'}: inc(pos)
     of '#':
       if g.buf[pos+1] == '#':
-        g.kind = TokenClass.LongComment; inc pos
-      else: g.kind = TokenClass.Comment
-      if g.buf[pos+1] == '[':
-        g.state = g.kind
-        pos = nimMultilineComment(g, pos+2, g.kind == TokenClass.LongComment)
+        g.kind = TokenClass.LongComment
+        inc pos
+        if g.buf[pos+1] == '[':
+          g.state = TokenClass.LongComment
+          pos = nimMultilineComment(g, pos+2, true)
+          g.state = TokenClass.None
+        else:
+          while g.buf[pos] != '\L': inc(pos)
+      elif g.buf[pos+1] == '[':
+        g.kind = TokenClass.LongComment
+        g.state = TokenClass.LongComment
+        pos = nimMultilineComment(g, pos+2, false)
         g.state = TokenClass.None
       else:
+        g.kind = TokenClass.Comment
         while g.buf[pos] != '\L': inc(pos)
     of 'a'..'z', 'A'..'Z', '_', '\x80'..'\xFF':
       var id = ""
@@ -647,7 +728,7 @@ proc nimNextToken(g: var GeneralTokenizer) =
             inc(pos)
           if g.buf[pos] == '\"': inc(pos)
       else:
-        g.kind = nimGetKeyword(id)
+        g.kind = classifyNim(id, g.start, pos, g.buf)
     of '0':
       inc(pos)
       case g.buf[pos]
@@ -692,6 +773,12 @@ proc nimNextToken(g: var GeneralTokenizer) =
       if g.buf[pos+1] in {')', ']', '}'}:
         inc(pos, 2); g.kind = TokenClass.Punctuation
       else: g.kind = TokenClass.Operator; inc pos
+    of '*':
+      if g.pos > 0 and g.buf[g.pos-1] in Letters + {'`'}:
+        inc(pos); g.kind = TokenClass.ExportMark
+      else:
+        g.kind = TokenClass.Operator
+        while g.buf[pos] in OpChars: inc(pos)
     else:
       if g.buf[pos] in OpChars:
         g.kind = TokenClass.Operator
@@ -702,7 +789,8 @@ proc nimNextToken(g: var GeneralTokenizer) =
   g.length = pos - g.pos
   g.pos = pos
 
-proc clikeNextToken(g: var GeneralTokenizer; keywords: openArray[string]) =
+proc clikeNextToken(g: var GeneralTokenizer; keywords,
+                    controlFlow, builtins: openArray[string]) =
   const
     hexChars = {'0'..'9', 'A'..'F', 'a'..'f'}
     octChars = {'0'..'7'}
@@ -757,9 +845,7 @@ proc clikeNextToken(g: var GeneralTokenizer; keywords: openArray[string]) =
     of 'a'..'z', 'A'..'Z', '_', '\x80'..'\xFF':
       var id = ""
       while g.buf[pos] in symChars: add(id, g.buf[pos]); inc(pos)
-      g.kind = TokenClass.Identifier
-      for kw in keywords:
-        if kw == id: g.kind = TokenClass.Keyword; break
+      g.kind = classifyClike(id, keywords, controlFlow, builtins)
     of '0':
       inc(pos)
       case g.buf[pos]
@@ -827,9 +913,8 @@ proc pythonNextToken(g: var GeneralTokenizer) =
     of 'a'..'z', 'A'..'Z', '_', '\x80'..'\xFF':
       var id = ""
       while g.buf[pos] in symChars: add(id, g.buf[pos]); inc(pos)
-      g.kind = TokenClass.Identifier
-      for kw in pythonKeywords:
-        if kw == id: g.kind = TokenClass.Keyword; break
+      g.kind = classifyClike(id, pythonKeywords, pythonControlFlow,
+                             pythonBuiltins)
     of '0':
       inc(pos)
       case g.buf[pos]
@@ -902,9 +987,7 @@ proc rustNextToken(g: var GeneralTokenizer) =
     of 'a'..'z', 'A'..'Z', '_', '\x80'..'\xFF':
       var id = ""
       while g.buf[pos] in symChars: add(id, g.buf[pos]); inc(pos)
-      g.kind = TokenClass.Identifier
-      for kw in rustKeywords:
-        if kw == id: g.kind = TokenClass.Keyword; break
+      g.kind = classifyClike(id, rustKeywords, rustControlFlow, rustBuiltins)
     of '0':
       inc(pos)
       case g.buf[pos]
@@ -1007,6 +1090,112 @@ proc consoleNextToken(g: var GeneralTokenizer) =
   g.length = pos - g.pos
   g.pos = pos
 
+proc isMarkupNameChar(c: char): bool {.inline.} =
+  c in {'a'..'z', 'A'..'Z', '0'..'9', '_', '-', ':', '.'}
+
+proc markupNextToken(g: var GeneralTokenizer) =
+  ## XML/HTML: comments, tags, attributes and text. Tags and their names use
+  ## the Tag* classes, attributes `Key`, values `StringLit`/`Value`, and text
+  ## outside a tag stays `Text`.
+  var pos = g.pos
+  g.start = g.pos
+
+  template finish(tok: TokenClass) =
+    g.kind = tok
+    g.length = pos - g.pos
+    g.pos = pos
+
+  # Continuation of a multi-line comment.
+  if g.state == TokenClass.LongComment:
+    while pos < g.buf.len:
+      if g.buf[pos] == '-' and g.buf[pos+1] == '-' and g.buf[pos+2] == '>':
+        inc(pos, 3)
+        g.state = TokenClass.None
+        break
+      inc(pos)
+    finish(TokenClass.LongComment)
+    return
+
+  # Continuation of a tag that spans lines.
+  if g.state in {TokenClass.TagStart, TokenClass.TagEnd}:
+    let tagKind = g.state
+    case g.buf[pos]
+    of ' ', '\t', '\L', '\r':
+      while pos < g.buf.len and g.buf[pos] in {' ', '\t', '\L', '\r'}: inc(pos)
+      finish(TokenClass.Whitespace)
+    of '>':
+      inc(pos)
+      g.state = TokenClass.None
+      finish(tagKind)
+    of '/':
+      if g.buf[pos+1] == '>':
+        inc(pos, 2)
+        g.state = TokenClass.None
+        finish(TokenClass.TagStandalone)
+      else:
+        inc(pos)
+        finish(TokenClass.Operator)
+    of '=':
+      inc(pos)
+      finish(TokenClass.Operator)
+    of '"', '\'':
+      let quote = g.buf[pos]
+      inc(pos)
+      while pos < g.buf.len and g.buf[pos] != quote and g.buf[pos] != '\L':
+        inc(pos)
+      if g.buf[pos] == quote: inc(pos)
+      finish(TokenClass.StringLit)
+    else:
+      if isMarkupNameChar(g.buf[pos]):
+        while pos < g.buf.len and isMarkupNameChar(g.buf[pos]): inc(pos)
+        finish(TokenClass.Key)
+      else:
+        while pos < g.buf.len and g.buf[pos] notin
+            {' ', '\t', '\L', '\r', '>', '/'}: inc(pos)
+        if pos == g.pos: inc(pos)
+        finish(TokenClass.Value)
+    return
+
+  case g.buf[pos]
+  of '<':
+    if g.buf[pos+1] == '!' and g.buf[pos+2] == '-' and g.buf[pos+3] == '-':
+      var closed = false
+      inc(pos, 4)
+      while pos < g.buf.len:
+        if g.buf[pos] == '-' and g.buf[pos+1] == '-' and g.buf[pos+2] == '>':
+          inc(pos, 3)
+          closed = true
+          break
+        inc(pos)
+      if not closed: g.state = TokenClass.LongComment
+      finish(TokenClass.LongComment)
+    elif g.buf[pos+1] in {'?', '!'}:
+      inc(pos)
+      while pos < g.buf.len and g.buf[pos] != '>': inc(pos)
+      if g.buf[pos] == '>': inc(pos)
+      finish(TokenClass.Directive)
+    elif g.buf[pos+1] == '/':
+      inc(pos, 2)
+      while pos < g.buf.len and g.buf[pos] in {' ', '\t'}: inc(pos)
+      while pos < g.buf.len and isMarkupNameChar(g.buf[pos]): inc(pos)
+      g.state = TokenClass.TagEnd
+      finish(TokenClass.TagEnd)
+    else:
+      inc(pos)
+      while pos < g.buf.len and isMarkupNameChar(g.buf[pos]): inc(pos)
+      g.state = TokenClass.TagStart
+      finish(TokenClass.TagStart)
+  of '&':
+    inc(pos)
+    while pos < g.buf.len and g.buf[pos] notin
+        {'&', ';', ' ', '\t', '\L'} and pos - g.start < 32: inc(pos)
+    if g.buf[pos] == ';': inc(pos)
+    finish(TokenClass.Value)
+  else:
+    while pos < g.buf.len and g.buf[pos] notin {'<', '&'}: inc(pos)
+    if pos == g.pos: inc(pos)
+    finish(TokenClass.Text)
+
 proc getNextToken(g: var GeneralTokenizer; lang: SourceLanguage) =
   case lang
   of langNone:
@@ -1016,18 +1205,15 @@ proc getNextToken(g: var GeneralTokenizer; lang: SourceLanguage) =
     g.length = g.pos - g.start
   of langConsole: consoleNextToken(g)
   of langNim: nimNextToken(g)
-  of langCpp: clikeNextToken(g, cppKeywords)
-  of langC: clikeNextToken(g, cKeywords)
-  of langJs: clikeNextToken(g, jsKeywords)
-  of langJava: clikeNextToken(g, jsKeywords)
-  of langCsharp: clikeNextToken(g, cppKeywords)
+  of langCpp: clikeNextToken(g, cppKeywords, cppControlFlow, cppBuiltins)
+  of langC: clikeNextToken(g, cKeywords, cControlFlow, cBuiltins)
+  of langJs: clikeNextToken(g, jsKeywords, jsControlFlow, jsBuiltins)
+  of langJava: clikeNextToken(g, jsKeywords, jsControlFlow, jsBuiltins)
+  of langCsharp: clikeNextToken(g, cppKeywords, cppControlFlow, csharpBuiltins)
   of langPython: pythonNextToken(g)
   of langRust: rustNextToken(g)
   of langXml, langHtml:
-    g.start = g.pos
-    if g.pos < g.buf.len: inc g.pos
-    g.kind = TokenClass.None
-    g.length = g.pos - g.start
+    markupNextToken(g)
   of langMarkdown:
     g.start = g.pos
     if g.pos < g.buf.len: inc g.pos
@@ -1038,10 +1224,10 @@ proc strToLanguage*(s: string): SourceLanguage =
   case s.toLowerAscii()
   of "nim", "nims", "nimble": langNim
   of "c": langC
-  of "cpp", "cxx", "c++", "hpp": langCpp
+  of "cpp", "cxx", "c++", "hpp", "cc": langCpp
   of "cs", "csharp", "c#": langCsharp
   of "java": langJava
-  of "js", "javascript", "jsx": langJs
+  of "js", "javascript", "jsx", "mjs", "cjs", "ts", "typescript", "tsx": langJs
   of "py", "python": langPython
   of "rs", "rust": langRust
   of "xml": langXml
@@ -1173,6 +1359,11 @@ proc highlightMarkdown(s: var SynEdit; first, last: int) =
         fenceName = rest
         fenceStyled = s.usesCodeStyler(rest)
         fenceBody = lineEnd + 1
+        let indentLen = lineText.len - stripped.len
+        let restStart = lineText.find(rest, indentLen + 3)
+        if restStart >= 0:
+          for j in lineStart + restStart ..< min(lineStart + restStart + rest.len, lineEnd):
+            s.setCellStyle(j, TokenClass.MarkdownLanguage)
       elif insideFence:
         if fenceStyled: s.styleBlockBody(fenceName, fenceBody, lineStart)
         insideFence = false

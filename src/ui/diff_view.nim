@@ -21,20 +21,7 @@ proc diffReplaceBg(): Color =
   color(c.r, c.g, c.b, 35)
 
 proc applySyntaxFromPath(ed: var SynEdit; path: string) =
-  let ext = path.splitFile.ext
-  ed.lang = case ext
-    of ".nim", ".nims": langNim
-    of ".cpp", ".hpp", ".cxx", ".h": langCpp
-    of ".c": langC
-    of ".js": langJs
-    of ".java": langJava
-    of ".cs": langCsharp
-    of ".xml": langXml
-    of ".html", ".htm": langHtml
-    of ".py", ".pyw": langPython
-    of ".rs": langRust
-    of ".md", ".markdown": langMarkdown
-    else: langNone
+  ed.setLanguage(fileExtToLanguage(path.splitFile.ext))
 
 type
   DiffView* = ref object
@@ -90,11 +77,10 @@ proc applyDecorations*(dv: DiffView) =
 
 proc setText*(dv: DiffView; oldText, newText: string) =
   ## Load both versions and compute diff decorations.
-  dv.leftEd.setText(oldText)
-  dv.rightEd.setText(newText)
-
   applySyntaxFromPath(dv.leftEd, dv.oldPath)
   applySyntaxFromPath(dv.rightEd, dv.newPath)
+  dv.leftEd.setText(oldText)
+  dv.rightEd.setText(newText)
 
   dv.applyDecorations()
 
