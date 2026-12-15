@@ -125,6 +125,14 @@ template initCommands*(app: untyped): untyped =
       elif app.focus == afAiPanel:
         app.focus = afEditor
 
+    app.commands.bindKey({CtrlPressed}, KeySpace, "edit.complete")
+    app.commands.register("edit.complete") do ():
+      if app.focus == afEditor and app.currentBuffer >= 0 and
+         app.currentBuffer < app.buffers.len:
+        let b = app.buffers[app.currentBuffer]
+        if not b.isImage and b.diffPath.len == 0:
+          app.comp.show(app.words, b.ed)
+
     # Command palette
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyP, "workbench.showCommands")
     app.commands.register("workbench.showCommands") do ():

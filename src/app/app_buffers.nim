@@ -29,6 +29,7 @@ proc hideWelcome*(app: App) =
 
 proc switchBuffer(app: App, idx: int) =
   if idx >= 0 and idx < app.buffers.len:
+    app.comp.dismiss()
     let bufferId = app.buffers[idx].id
     let ownerPaneId = app.paneIdForBuffer(bufferId)
     if ownerPaneId >= 0 and ownerPaneId != app.activePaneId:

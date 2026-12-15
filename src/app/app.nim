@@ -6,7 +6,7 @@ import chronos
 from pixie import readImage
 import ../widgets/[synedit, terminal]
 import ../widgets/theme as synTheme
-import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, model_select_dialog]
+import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, model_select_dialog, completion]
 import explorer_context
 import ../services/[lsp_thread, lsp_client, ai_thread, ai_model_detector, builtin_ai]
 import ../services/dap_thread
@@ -17,7 +17,7 @@ import ../core/search_history
 import ../core/debug_types
 import ../core/recent_files
 import ../core/keybindings as kb
-import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, pane_tree]
+import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, pane_tree, word_index]
 import ../utils/text
 import ../utils/file_watcher
 import ../utils/file_search
@@ -54,6 +54,7 @@ type
     lastEditTick: int
     lastSaveTick: int
     lastChanged: bool
+    wordIdx: BufferIndexer
 
   ClosedTabInfo* = object
     path*: string
@@ -103,6 +104,8 @@ type
     term: Terminal
     commandPalette: CommandPalette
     searchPanel: SearchPanel
+    words: WordIndex
+    comp: Completion
     themeSelector: ThemeSelector
     notificationManager: NotificationManager
     dialogManager: DialogManager
@@ -249,6 +252,7 @@ proc setTheme*(app: App, name: string) =
       app.buffers[i].diffView.rightEd.theme = driftSyneditTheme()
       app.buffers[i].diffView.applyDecorations()
   app.term.ed.theme = driftSyneditTheme()
+  app.comp.theme = app.editorTheme()
 
 proc saveAppConfig(app: App) =
   ## Persist config but keep the originally-loaded default agent,
@@ -427,6 +431,9 @@ proc init*(app: App) =
 
   # Load theme from config
   setTheme(loadThemeByName(app.config.theme))
+  app.words = WordIndex()
+  app.comp = initCompletion(app.font)
+  app.comp.theme = app.editorTheme()
 
   setIconScale(layout.scaleX)
   loadIcons()
@@ -740,6 +747,14 @@ proc reloadKeybindingsIfChanged(app: App) =
   if applied > 0:
     stderr.writeLine("[keybindings] hot-reloaded " & $applied & " override(s)")
 
+proc stepWordIndex(app: App) =
+  for i in 0 ..< app.buffers.len:
+    let b = app.buffers[i]
+    if not b.isImage and b.diffPath.len == 0 and
+       b.wordIdx.needsIndexing(b.ed):
+      discard app.words.indexSlice(b.ed, app.buffers[i].wordIdx)
+      break
+
 proc run*(app: App) =
   # Command system init (done here so template can see all app procs)
   initCommands(app)
@@ -772,6 +787,7 @@ proc run*(app: App) =
     let inlineSearchBounds = app.inlineSearchBoundsFor(editorLayout)
     let editorBounds = app.paneEditorBounds(editorLayout, app.activePaneId)
     app.syncDocumentViews()
+    app.stepWordIndex()
     let termBounds = layout.term
     let statusBounds = layout.status
     let termHeaderBounds = layout.termHeader
@@ -859,6 +875,10 @@ proc run*(app: App) =
       if app.themeSelector.isVisible and app.themeSelector.handleInput(e):
         discard app.gi.consume()
       elif app.commandPalette.isVisible and app.commandPalette.handleInput(e):
+        discard app.gi.consume()
+      elif app.focus == afEditor and app.currentBuffer >= 0 and
+           app.currentBuffer < app.buffers.len and app.comp.active and
+           app.comp.handleKey(e, app.buffers[app.currentBuffer].ed):
         discard app.gi.consume()
       # Focus-driven sidebar widgets (only when they have focus)
       elif app.focus == afSearch and app.searchPanel.isVisible and app.searchPanel.inline:
@@ -950,6 +970,7 @@ proc run*(app: App) =
 
     # 6. Global mouse side-effects (tooltip hide, terminal drag, hover cancel)
     if e.kind == MouseDownEvent:
+      app.comp.dismiss()
       if app.tooltip.visible:
         app.tooltip.hideTooltip()
       if app.lspThread != nil: app.lspThread.cancelHover()
@@ -1616,6 +1637,12 @@ proc run*(app: App) =
 
     for paneEntry in editorLayout.panes:
       app.renderEditorPane(paneEntry, editorLayout, e, app.gi.isConsumed)
+
+    if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+      let cb = app.buffers[app.currentBuffer]
+      if not cb.isImage and cb.diffPath.len == 0:
+        app.comp.draw(app.words, cb.ed, editorBounds,
+                      app.focus == afEditor and app.screen == asWorkspace)
 
     # Delayed hover trigger
     if app.lspThread != nil and app.lspThread.isReady.load(moAcquire) and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and app.buffers[app.currentBuffer].path.len > 0 and
