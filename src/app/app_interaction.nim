@@ -681,6 +681,7 @@ proc dispatchInputEvent*(app: App; e: Event; layout: AppLayout;
   of WindowFocusGainedEvent:
     ctl.pointer.insideWindow = true
     ctl.consumed = true
+    app.markGitPanelDirty(delayMs = 0)
     return false
   else:
     discard

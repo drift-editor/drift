@@ -114,7 +114,7 @@ proc showBranchMenu(app: App, bounds: coords.Rect) =
     proc makeCheckoutProc(b: string): proc() =
       result = proc() =
         if app.gitPanel.checkoutBranch(b):
-          app.gitPanel.updateRepository()
+          app.refreshGitPanelNow()
     for b in branches:
       if b == current:
         app.branchMenu.addItem(newCheckboxItem(b, b, true, makeCheckoutProc(b)))

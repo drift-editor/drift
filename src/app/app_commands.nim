@@ -89,7 +89,7 @@ template initCommands*(app: untyped): untyped =
     app.commands.register("view.toggleGit") do ():
       app.showGitPanel = not app.showGitPanel
       if app.showGitPanel:
-        app.gitPanel.updateRepository()
+        app.refreshGitPanelNow()
 
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyR, "git.reviewChanges")
     app.commands.register("git.reviewChanges") do (): app.reviewChanges()

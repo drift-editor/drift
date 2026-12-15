@@ -399,7 +399,7 @@ template buildEditorRoot*(app, layout): Node =
             app.showGitPanel = true
             app.showSearchPanel = false
             app.showDebugPanel = false
-            app.gitPanel.updateRepository()
+            app.refreshGitPanelNow()
         of 3:
           if app.sidebarVisible and app.showDebugPanel:
             app.sidebarVisible = false

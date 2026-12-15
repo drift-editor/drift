@@ -104,6 +104,11 @@ type
     tooltip: Tooltip
     locationPicker: LocationPicker
 
+    # Debounced Git panel refresh (watcher/save/focus invalidation)
+    gitPanelDirty: bool
+    gitPanelDirtySinceTick: int
+    gitPanelRefreshDueTick: int
+
     # AI Panel
     aiPanelVisible: bool
     aiPanelWidth: int
@@ -186,6 +191,8 @@ type
 
 const
   TerminalHeight = 200
+  GitPanelRefreshDebounceMs = 400
+  GitPanelRefreshMaxDelayMs = 1500
 
 proc focus*(app: App): AppFocus {.inline.} =
   app.interaction.focus.area
@@ -199,6 +206,41 @@ proc mouseY*(app: App): int {.inline.} =
   app.interaction.pointer.pos.y
 proc `mouseY=`*(app: App; y: int) {.inline.} =
   app.interaction.pointer.pos.y = y
+
+proc markGitPanelDirty*(app: App; delayMs = GitPanelRefreshDebounceMs;
+                        nowTick = getTicks()) =
+  ## Schedule a debounced Git panel refresh. Repeated events are coalesced, and
+  ## a continuous stream still triggers a refresh within the max delay window.
+  if app.gitPanel == nil or app.gitPanel.currentPath.len == 0:
+    return
+  if not app.gitPanelDirty:
+    app.gitPanelDirty = true
+    app.gitPanelDirtySinceTick = nowTick
+  let maxDue = app.gitPanelDirtySinceTick + GitPanelRefreshMaxDelayMs
+  app.gitPanelRefreshDueTick = min(nowTick + delayMs, maxDue)
+
+proc refreshGitPanelNow*(app: App) =
+  ## Refresh the repository immediately and clear any pending debounced refresh.
+  app.gitPanelDirty = false
+  app.gitPanelDirtySinceTick = 0
+  app.gitPanelRefreshDueTick = 0
+  if app.gitPanel != nil and app.gitPanel.currentPath.len > 0:
+    app.gitPanel.updateRepository()
+
+proc maybeRefreshGitPanel*(app: App; nowTick = getTicks()): bool =
+  ## Run a pending debounced refresh once due, but only while the panel is
+  ## visible. Hidden-panel dirtiness is kept until the panel is shown again.
+  if not app.gitPanelDirty or nowTick < app.gitPanelRefreshDueTick:
+    return false
+  if app.gitPanel == nil or app.gitPanel.currentPath.len == 0:
+    app.gitPanelDirty = false
+    app.gitPanelDirtySinceTick = 0
+    app.gitPanelRefreshDueTick = 0
+    return false
+  if not app.showGitPanel or not app.sidebarVisible:
+    return false
+  app.refreshGitPanelNow()
+  true
 
 proc editorTheme(app: App): synTheme.Theme =
   ## Build a SynEdit theme from the current UI theme, respecting bracketHighlight config.
@@ -691,7 +733,7 @@ proc openFolder*(app: App, path: string) =
   if dirExists(path):
     app.fileExplorer.setRootPath(path)
     app.gitPanel.currentPath = path
-    app.gitPanel.updateRepository()
+    app.refreshGitPanelNow()
     app.searchPanel.workspaceRoot = path
     app.fileWatcher.addDir(path)
 
@@ -848,7 +890,10 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     fillRect(rect(0, 0, app.width, app.height), currentTheme.getColor(tcBackground))
 
     var e = default Event
-    let waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
+    var waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
+    if app.gitPanelDirty and app.showGitPanel and app.sidebarVisible:
+      let remaining = app.gitPanelRefreshDueTick - getTicks()
+      waitMs = min(waitMs, max(1, remaining))
     discard waitEvent(e, waitMs, {WantTextInput})
 
     # Central authoritative input dispatch.
@@ -878,6 +923,9 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
       app.searchPanel.renderInline(ed, inlineSearchBounds)
 
+    # Debounced Git panel refresh after watcher/save/focus invalidation
+    discard app.maybeRefreshGitPanel()
+
     # Sidebar
     if app.sidebarVisible:
       if app.showSearchPanel:
@@ -904,7 +952,10 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       app.aiPanel.render(app.uiFont, layout.rightPanel)
 
     # Poll file watcher for changes
-    for event in app.fileWatcher.pollEvents():
+    let fileWatcherEvents = app.fileWatcher.pollEvents()
+    if fileWatcherEvents.len > 0:
+      app.markGitPanelDirty()
+    for event in fileWatcherEvents:
       let path = event.path
       case event.kind
       of feCreated, feModified:

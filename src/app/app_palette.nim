@@ -57,7 +57,7 @@ template registerPaletteCommands*(app: untyped): untyped =
       app.showDebugPanel = false
       if app.showGitPanel:
         app.sidebarVisible = true
-        app.gitPanel.updateRepository())
+        app.refreshGitPanelNow())
   app.commandPalette.registerCommand("editor.splitRight", "Split Editor Right", "Open a synchronized view of the active buffer in a pane to the right", ccView, "Ctrl+F2",
     proc() = app.splitActiveEditor(soHorizontal))
   app.commandPalette.registerCommand("editor.splitDown", "Split Editor Down", "Open a synchronized view of the active buffer in a pane below", ccView, "Ctrl+Shift+F2",

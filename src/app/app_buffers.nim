@@ -332,6 +332,7 @@ proc saveAsDialog*(app: App) =
     discard app.notificationManager.error("Failed to save " & path.extractFilename & ": " & err.msg)
     return
   discard app.notificationManager.success("Saved " & path.extractFilename)
+  app.markGitPanelDirty()
   app.lastDiffLines[app.currentBuffer] = getDiffLines(path)
   app.buffers[app.currentBuffer].lastSaveTick = getTicks()
   app.updateTitle()
@@ -366,7 +367,7 @@ proc openFolderDialog*(app: App): bool =
     if dirExists(path):
       app.fileExplorer.setRootPath(path)
       app.gitPanel.currentPath = path
-      app.gitPanel.updateRepository()
+      app.refreshGitPanelNow()
       app.recentFiles = addToRecentFiles(app.recentFiles, path, isFolder = true)
       saveRecentFiles(app.recentFiles)
       app.welcomeScreen.updateRecentFilesWithPins(recentItems(app.recentFiles), app.config.pinnedRecentFiles)
@@ -439,6 +440,7 @@ proc saveBuffer(app: App, idx: int; silent: bool = false): bool =
   if not silent:
     discard app.notificationManager.success("Saved " & b.path.extractFilename)
   app.externalChangeSuppressed.incl(b.path)
+  app.markGitPanelDirty()
   app.lastDiffLines[idx] = getDiffLines(b.path)
   app.buffers[idx].lastSaveTick = getTicks()
   app.updateBufferTab(idx)
