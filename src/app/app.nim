@@ -4,8 +4,8 @@ import std/[os, osproc, strutils, json, options, monotimes, times, atomics, tabl
 import uirelays
 import chronos
 from pixie import readImage
-import widgets/[synedit, terminal]
-import widgets/theme as synTheme
+import ../widgets/[synedit, terminal]
+import ../widgets/theme as synTheme
 import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, model_select_dialog]
 import explorer_context
 import ../services/[lsp_thread, lsp_client, ai_thread, ai_model_detector, builtin_ai]

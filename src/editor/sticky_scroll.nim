@@ -2,7 +2,7 @@
 
 import std/strutils
 import uirelays
-import widgets/theme as synTheme
+import ../widgets/theme as synTheme
 import nim_highlighter
 
 type

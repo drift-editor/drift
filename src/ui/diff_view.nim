@@ -4,7 +4,7 @@ import std/os
 import uirelays
 import uirelays/screen
 import uirelays/input
-import widgets/synedit
+import ../widgets/synedit
 import ../editor/diff_engine
 import theme
 

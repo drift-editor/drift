@@ -5,7 +5,7 @@
 ##   - Typing a closer when already sitting on one skips over it
 ##   - Backspace on an empty pair deletes both characters
 
-import widgets/synedit
+import ../widgets/synedit
 
 # Pair table: opener -> closer
 const openers* = {'(', '[', '{', '"', '\'', '`'}

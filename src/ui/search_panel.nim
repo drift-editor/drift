@@ -2,7 +2,7 @@
 import std/[os, strutils, nre, tables, locks, typedthreads, sequtils]
 import uirelays
 import uirelays/[coords, screen, input]
-import widgets/synedit
+import ../widgets/synedit
 import ../widgets/widgets
 import theme, icons
 import ../utils/search_engine

@@ -1,5 +1,5 @@
 import uirelays
-import widgets/synedit
+import ../widgets/synedit
 
 type
   MarkerSource* = enum

@@ -157,7 +157,7 @@ proc setTheme*(theme: Theme) =
 
 # SynEdit Theme
 
-import widgets/theme as synTheme
+import ../widgets/theme as synTheme
 
 proc driftSyneditTheme*(): synTheme.Theme =
   result.bg = currentTheme.getColor(tcBackground)
