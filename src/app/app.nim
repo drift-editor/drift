@@ -510,6 +510,11 @@ proc init*(app: App) =
       discard app.openBuffer(path)
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.buffers[app.currentBuffer].ed.gotoLine(line, col)
+  app.searchPanel.onCollectUnsaved = proc(): seq[tuple[path: string, text: string]] =
+    result = @[]
+    for b in app.buffers:
+      if b.path.len > 0 and not b.isImage and b.diffPath.len == 0 and b.ed.changed:
+        result.add((b.path, b.ed.fullText()))
   app.notificationManager = newNotificationManager(rect(0, 0, app.width, app.height), app.uiFont)
   app.dialogManager = newDialogManager()
   app.contextMenu = newContextMenu(app.uiFont)
@@ -745,7 +750,8 @@ proc run*(app: App) =
     fillRect(rect(0, 0, app.width, app.height), currentTheme.getColor(tcBackground))
 
     var e = default Event
-    discard waitEvent(e, 500, {WantTextInput})
+    let waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
+    discard waitEvent(e, waitMs, {WantTextInput})
 
     # Event handling: componentized tree + command system
     app.gi.lastEvent = e

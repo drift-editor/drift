@@ -1,11 +1,11 @@
 ## Search/Replace Panel - Sidebar and inline editor search
-import std/[os, strutils, nre, tables, locks, typedthreads, sequtils]
+import std/[os, nre, tables, sequtils]
 import uirelays
 import uirelays/[coords, screen, input]
 import ../widgets/synedit
 import ../widgets/widgets
 import theme, icons
-import ../utils/search_engine
+import ../utils/dir_search
 import ../core/config
 import ../editor/buffer_search
 
@@ -61,10 +61,9 @@ type
     workspaceGroups*: seq[WorkspaceFileGroup] = @[]
     workspaceRoot*: string = ""
     workspaceSearchInProgress*: bool = false
-    workspaceSearchLock*: Lock
-    # async workspace search thread
-    workspaceSearchThread*: Thread[WorkspaceSearchArgs]
-    workspaceSearchChan*: Channel[string]
+    workspaceSummary*: string = ""
+    dirSearch: DirSearch
+    onCollectUnsaved*: proc(): seq[tuple[path: string, text: string]]
     # shared UI state
     focus*: int = 0
     findCursor*: int = 0
@@ -118,8 +117,6 @@ proc newSearchPanel*(font: Font; fm: FontMetrics): SearchPanel =
     cursorVisible: true,
     historyIndex: 0
   )
-  initLock(result.workspaceSearchLock)
-  result.workspaceSearchChan.open()
 
 proc loadSearchState*(panel: var SearchPanel; config: AppConfig) =
   ## Populate search options and initial query from ``config``.
@@ -166,59 +163,43 @@ proc formatSearchCounter*(panel: SearchPanel): string =
 
 proc buildWorkspaceGroups(panel: var SearchPanel)
 
-proc parseWorkspaceOutput(panel: var SearchPanel; output: string) =
-  ## Parse raw ``path:line:preview`` output into ``workspaceMatches``.
-  if output.len == 0:
-    panel.workspaceMatches.setLen(0)
-    return
-  var count = 0
-  for line in splitLines(output):
-    if line.len < 3: continue
-    let colon2 = line.find(":", 2)
-    if colon2 < 0: continue
-    let relPath = line[0..<colon2]
-    if relPath.len == 0: continue
-    let fullPath = panel.workspaceRoot / relPath
-    let afterColon = line[colon2+1..^1]
-    let colon3 = afterColon.find(":")
-    if colon3 < 0: continue
-    let lineNumStr = afterColon[0..<colon3]
-    var lineNum = 0
-    try:
-      lineNum = parseInt(lineNumStr) - 1
-    except ValueError:
-      continue
-    let preview = afterColon[colon3+1..^1]
-    let searchText = if panel.caseSensitive: panel.findText else: panel.findText.toLowerAscii()
-    let searchTarget = if panel.caseSensitive: preview else: preview.toLowerAscii()
-    let matchStart = searchTarget.find(searchText)
-    let matchLen = if matchStart >= 0: searchText.len else: panel.findText.len
-    panel.workspaceMatches.add(WorkspaceMatch(
-      path: fullPath,
-      line: lineNum,
-      col: if matchStart >= 0: matchStart else: 0,
-      matchLen: matchLen,
-      preview: preview
-    ))
-    inc count
-    if count >= 500:
-      break
+proc stopWorkspaceSearch*(panel: var SearchPanel) =
+  if panel.workspaceSearchInProgress or panel.dirSearch.active:
+    panel.dirSearch.stop()
+  panel.workspaceSearchInProgress = false
+
+proc finishWorkspaceSearch(panel: var SearchPanel; stopped: bool) =
+  if panel.dirSearch.active:
+    panel.dirSearch.stop()
+  panel.workspaceSearchInProgress = false
+  panel.workspaceSummary = panel.dirSearch.summary(stopped)
+  panel.buildWorkspaceGroups()
+  panel.errorText = if panel.workspaceMatches.len > 0: "" else: "No matches"
 
 proc pollWorkspaceSearch*(panel: var SearchPanel) =
-  ## Check whether the background workspace search has finished. If so,
-  ## copy the results, build groups, and clear the in-progress flag.
+  ## Advance the incremental directory search a bounded slice per frame.
   if not panel.workspaceSearchInProgress:
     return
-  let (avail, output) = panel.workspaceSearchChan.tryRecv()
-  if not avail:
+  if not panel.dirSearch.active:
+    panel.finishWorkspaceSearch(false)
     return
-  joinThread(panel.workspaceSearchThread)
-  withLock(panel.workspaceSearchLock):
-    panel.parseWorkspaceOutput(output)
+  let deadline = getTicks() + 8
+  var added = false
+  while panel.dirSearch.active and getTicks() < deadline:
+    for m in panel.dirSearch.step(16):
+      panel.workspaceMatches.add WorkspaceMatch(
+        path: m.path,
+        line: m.line,
+        col: m.col,
+        matchLen: m.matchLen,
+        preview: m.preview,
+      )
+      added = true
+  if added:
     panel.buildWorkspaceGroups()
-    panel.resultScroll = 0
-    panel.workspaceSearchInProgress = false
-    panel.errorText = if panel.workspaceMatches.len > 0: "" else: "No matches"
+  panel.workspaceSummary = panel.dirSearch.summary(false)
+  if not panel.dirSearch.active:
+    panel.finishWorkspaceSearch(false)
 
 # Workspace Group Building
 
@@ -288,11 +269,13 @@ proc goToCurrentMatch(panel: var SearchPanel; ed: ptr SynEdit) =
 proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
   if ed != nil:
     panel.lastCacheId = ed[].cacheId
+  panel.stopWorkspaceSearch()
   panel.errorText = ""
   panel.matches.setLen(0)
   panel.bufferSearch.clear()
   panel.workspaceMatches.setLen(0)
   panel.workspaceGroups.setLen(0)
+  panel.workspaceSummary = ""
   panel.currentMatchIndex = -1
   panel.hoveredResult = -1
   panel.hoveredGroupIndex = -1
@@ -324,25 +307,28 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
       panel.errorText = "No workspace open"
       return
 
-    if panel.workspaceSearchInProgress:
+    var unsaved = initTable[string, string]()
+    if panel.onCollectUnsaved != nil:
+      for item in panel.onCollectUnsaved():
+        if item.path.len > 0:
+          unsaved[item.path] = item.text
+    var excludes = @ExcludedDirs
+    for ext in ExcludedExts:
+      excludes.add("*" & ext)
+    try:
+      panel.dirSearch = startDirSearch(
+        panel.workspaceRoot, panel.findText, panel.searchOptions(),
+        excludes, unsaved)
+    except RegexError:
+      panel.errorText = "Invalid regex"
+      panel.workspaceSearchInProgress = false
       return
-
-    withLock(panel.workspaceSearchLock):
-      panel.workspaceSearchInProgress = true
+    panel.workspaceSearchInProgress = panel.dirSearch.active
+    if panel.workspaceSearchInProgress:
       panel.errorText = "Searching..."
-      panel.workspaceMatches.setLen(0)
-      panel.workspaceGroups.setLen(0)
-
-    let args = WorkspaceSearchArgs(
-      findText: panel.findText,
-      workspaceRoot: panel.workspaceRoot,
-      caseSensitive: panel.caseSensitive,
-      useRegex: panel.useRegex,
-      excludedDirs: @ExcludedDirs,
-      excludedExts: @ExcludedExts,
-      chan: addr panel.workspaceSearchChan
-    )
-    createThread(panel.workspaceSearchThread, workspaceSearchThreadProc, args)
+      panel.workspaceSummary = ""
+    else:
+      panel.finishWorkspaceSearch(false)
 
 proc cycleSearchHistory*(panel: var SearchPanel; ed: ptr SynEdit; direction: int) =
   ## Replace ``findText`` with the previous (direction < 0) or next
@@ -454,6 +440,7 @@ proc showInline*(panel: var SearchPanel; ed: ptr SynEdit) =
   panel.findAll(ed)
 
 proc hide*(panel: var SearchPanel; ed: ptr SynEdit) =
+  panel.stopWorkspaceSearch()
   panel.isVisible = false
   panel.inline = false
   panel.focus = -1
