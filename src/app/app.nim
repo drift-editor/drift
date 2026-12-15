@@ -22,6 +22,7 @@ import ../utils/text
 import ../utils/file_watcher
 import ../utils/file_search
 import ../utils/file
+import ../utils/resources
 import app_layout, hit_test, event_router, app_tree, app_commands, app_palette, commands
 import interaction
 import macos_capture
@@ -446,10 +447,10 @@ proc init*(app: App) =
   app.height = layout.height
   setWindowTitle(app.config.windowTitle)
 
-  let resourceDir = currentSourcePath().parentDir / ".." / ".." / "resources"
-  let codeFontPath = resourceDir / "FiraCode-Regular.ttf"
-  let uiFontPath = resourceDir / "Roboto-Regular.ttf"
-  let termFontPath = resourceDir / "CascadiaMono.ttf"
+  let resDir = resourceDir()
+  let codeFontPath = resDir / "FiraCode-Regular.ttf"
+  let uiFontPath = resDir / "Roboto-Regular.ttf"
+  let termFontPath = resDir / "CascadiaMono.ttf"
 
   app.font = openFont(codeFontPath, 14, app.fm)
   if app.font.int == 0:

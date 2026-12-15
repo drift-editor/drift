@@ -3,13 +3,20 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            target: linux
+          - os: macos-latest
+            target: macos
+          - os: windows-latest
+            target: windows
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -46,34 +53,85 @@ jobs:
       - name: Install dependencies
         run: nimble install -d -y
 
+      - name: Install nimpacker
+        run: nimble install -y nimpacker
+
       - name: Setup nimble paths
         run: nimble setup
 
-      - name: Build
-        run: nimble build -d:release -y
+      - name: Build app with nimpacker
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = "macos" ]; then
+            nimpacker build --target macos --arch universal --icon icon.png --release
+          else
+            nimpacker build --target ${{ matrix.target }} --icon icon.png --release
+          fi
 
       - name: Detect arch
         id: arch
         shell: bash
         run: |
-          ARCH=$(uname -m | sed 's/aarch64/arm64/')
-          echo "arch=$ARCH" >> $GITHUB_OUTPUT
-
-      - name: Rename binary
-        id: rename
-        shell: bash
-        run: |
-          OS=$(echo "${{ runner.os }}" | tr '[:upper:]' '[:lower:]')
-          if [ "$OS" = "windows" ]; then
-            mv drift.exe "drift-${OS}-${{ steps.arch.outputs.arch }}.exe"
-            echo "filename=drift-${OS}-${{ steps.arch.outputs.arch }}.exe" >> $GITHUB_OUTPUT
+          if [ "${{ matrix.target }}" = "macos" ]; then
+            echo "arch=universal" >> "$GITHUB_OUTPUT"
           else
-            mv drift "drift-${OS}-${{ steps.arch.outputs.arch }}"
-            echo "filename=drift-${OS}-${{ steps.arch.outputs.arch }}" >> $GITHUB_OUTPUT
+            ARCH=$(uname -m | sed 's/aarch64/arm64/')
+            echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload binary
+      - name: Package app (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.target }}" = "macos" ]; then
+            ditto -c -k --sequesterRsrc --keepParent \
+              build/macos/Release/Drift.app \
+              "dist/drift-macos-${{ steps.arch.outputs.arch }}.zip"
+          else
+            tar -czf "dist/drift-linux-${{ steps.arch.outputs.arch }}.tar.gz" \
+              -C build/linux/Release drift usr/share/drift
+          fi
+
+      - name: Package app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path build/windows/Release/* `
+            -DestinationPath "dist/drift-windows-${{ steps.arch.outputs.arch }}.zip" -Force
+
+      - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: drift-${{ runner.os }}-${{ steps.arch.outputs.arch }}
-          path: ${{ steps.rename.outputs.filename }}
+          name: drift-${{ matrix.target }}-${{ steps.arch.outputs.arch }}
+          path: dist/*
+
+  release:
+    name: Release app
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download app artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release
+          find artifacts -type f -exec cp {} release/ \;
+          ls -la release
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release/* --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" release/* \
+              --title "Drift ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

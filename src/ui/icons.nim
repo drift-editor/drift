@@ -3,6 +3,7 @@
 import std/[os, tables, strutils]
 import pixie/fileformats/svg
 import uirelays
+import ../utils/resources
 
 type
   IconId* = enum
@@ -101,7 +102,7 @@ proc iconFileName(id: IconId): string =
   of iiNone: ""
 
 proc loadIcons*() =
-  let baseDir = currentSourcePath().parentDir / ".." / ".." / "resources" / "icons" / "codicons"
+  let baseDir = resourceDir() / "icons" / "codicons"
 
   for id in IconId.low..IconId.high:
     if id == iiNone: continue

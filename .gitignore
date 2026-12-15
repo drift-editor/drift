@@ -24,6 +24,8 @@ bindings/generated
 /resources/themes/default.json
 /build
 /build-*
+/dist
+/.nimpacker_cache
 /local-experiments
 nimble.develop
 nimble.paths

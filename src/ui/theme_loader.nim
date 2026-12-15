@@ -4,6 +4,7 @@ import std/[os, tables, strutils, json, algorithm]
 import yaml/tojson
 import uirelays/screen
 import theme
+import ../utils/resources
 
 proc parseColorHex(hex: string): Color =
   var h = hex.strip()
@@ -95,13 +96,13 @@ proc loadThemeFromYaml*(path: string): Theme =
     result = darkTheme()
 
 proc loadThemeByName*(name: string): Theme =
-  let baseDir = currentSourcePath().parentDir / ".." / ".." / "resources" / "themes"
+  let baseDir = resourceDir() / "themes"
   let path = baseDir / (name & ".yml")
   result = loadThemeFromYaml(path)
 
 proc listAvailableThemes*(): seq[string] =
   result = @[]
-  let baseDir = currentSourcePath().parentDir / ".." / ".." / "resources" / "themes"
+  let baseDir = resourceDir() / "themes"
   if dirExists(baseDir):
     for file in walkDir(baseDir):
       if file.kind == pcFile and file.path.endsWith(".yml"):
