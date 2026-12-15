@@ -54,7 +54,13 @@ jobs:
         run: nimble install -d -y
 
       - name: Install nimpacker
-        run: nimble install -y https://github.com/nimpacker/nimpacker
+        shell: bash
+        run: |
+          NIM_BIN="$(command -v nim)"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            NIM_BIN="$(cygpath -w "$NIM_BIN")"
+          fi
+          nimble --nim:"$NIM_BIN" install -y https://github.com/nimpacker/nimpacker
 
       - name: Setup nimble paths
         run: nimble setup
