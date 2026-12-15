@@ -70,17 +70,8 @@ jobs:
         run: |
           if [ "${{ matrix.target }}" = "macos" ]; then
             nimpacker build --target macos --arch universal --icon icon.png --release
-          elif [ "${{ matrix.target }}" = "windows" ]; then
-            if ! nimpacker build --target windows --icon icon.png --release; then
-              echo "nimpacker icon build failed; retrying without icon processing"
-              nimpacker build --target windows --release
-              RCEDIT=$(find ~/.nimble/pkgs2 -path "*/rcedit/bin/rcedit-x64.exe" | head -n 1)
-              if [ -n "$RCEDIT" ] && [ -f icon.ico ]; then
-                "$RCEDIT" build/windows/Release/drift.exe --set-icon icon.ico
-              fi
-            fi
           else
-            nimpacker build --target linux --icon icon.png --release
+            nimpacker build --target ${{ matrix.target }} --icon icon.png --release
           fi
 
       - name: Detect arch
