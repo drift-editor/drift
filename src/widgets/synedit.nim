@@ -3496,6 +3496,16 @@ proc setCursorFromMouse(s: var SynEdit; x, y, clickCount: int) =
 
 const ScrollBarWidth* = 14
 
+type
+  SynEditRegion* = enum
+    serEmpty
+    serText
+    serGutter
+    serLineNumber
+    serSelectionHandle
+    serScrollbar
+    serControl
+
 proc scrollEnabled(s: SynEdit): bool {.inline.} =
   s.span > 0 and s.span.Natural <= s.numberOfLines
 
@@ -3513,6 +3523,40 @@ proc closeButtonHit(s: SynEdit; area: Rect; x, y: int): int =
   if line < s.closeLines or line >= s.getLineCount(): return
   if s.getLineText(line).len == 0: return   # an empty line has no button
   result = line
+
+proc regionAt*(s: SynEdit; area: Rect; x, y: int): SynEditRegion =
+  ## Classify a point inside (or outside) the editor's widget rectangle.
+  ## This is the editor's contribution to the app-level hit tester; it does not
+  ## decide cursor presentation or interaction ownership.
+  if not area.contains(point(x, y)):
+    return serEmpty
+  if s.scrollEnabled and x >= area.x + area.w - ScrollBarWidth:
+    return serScrollbar
+  if s.closeLines >= 0 and s.closeButtonHit(area, x, y) >= 0:
+    return serControl
+  let px = s.padX
+  let py = s.padY
+  let spl = s.spaceForLines()
+  let textX = area.x + px + (if s.showLineNumbers: spl + 4 else: 0)
+  if x < textX:
+    if s.showLineNumbers:
+      return serLineNumber
+    return serGutter
+  let lineH = max(1, fontLineSkip(s.font))
+  let relY = y - area.y - py
+  if relY < 0:
+    return serEmpty
+  let row = relY div lineH
+  if s.span > 0 and row >= s.span:
+    return serEmpty
+  let first = if s.span > 0: s.firstLine.int else: 0
+  if first + row >= s.getLineCount():
+    return serEmpty
+  if s.hasSelection() and s.cursorDim.h > 0 and
+     abs(x - s.cursorDim.x) <= 4 and y >= s.cursorDim.y - 3 and
+     y <= s.cursorDim.y + s.cursorDim.h + 3:
+    return serSelectionHandle
+  serText
 
 proc scrollGeometry(s: SynEdit; area: Rect; lineH: int):
     tuple[gripH: int; scrollArea, maxScroll: float] =
@@ -3880,9 +3924,13 @@ proc render*(s: var SynEdit; area: Rect; showCursor: bool) =
     s.firstLineOffset = oldOffset
     s.renderPass(area, showCursor)
 
-proc draw*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditAction =
-  ## Per-frame entry point. When focused, processes input and shows cursor.
-  ## When not focused, just paints. Always returns an action (noAction if unfocused).
+proc handleInput*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditAction =
+  ## Process input for this widget without painting. The app's input router
+  ## owns global routing and pointer capture; this only updates document and
+  ## selection state for events that were routed here.
+  result = EditAction(kind: noAction)
+  if e.kind == NoEvent:
+    return
   let lineH = fontLineSkip(s.font)
   let grip = s.scrollGrip(area, lineH)
   let hasScrollBar = s.scrollEnabled
@@ -3982,12 +4030,13 @@ proc draw*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditAction =
       else: discard
 
   of MouseDownEvent:
-    if hasScrollBar and grip.contains(point(e.x, e.y)):
+    if e.button != LeftButton:
+      discard
+    elif hasScrollBar and grip.contains(point(e.x, e.y)):
       s.scrollGrabbed = true
       s.scrollGrabOffset = e.y - grip.y
     elif closeHit >= 0:
       # Leave the cursor where it is: closing a line is not activating it.
-      s.render(area, showCursor = focused)
       return EditAction(kind: closeLine, line: closeHit)
     elif area.contains(point(e.x, e.y)):
       if LinkMod in e.mods:
@@ -4046,9 +4095,13 @@ proc draw*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditAction =
     s.cursorVisible = true
     s.lastBlinkTick = getTicks()
 
-  s.render(area, showCursor = focused)
-
-  # After rendering, probe and click positions have been resolved.
+proc postRenderAction*(s: var SynEdit; e: Event; area: Rect;
+                       immediate = EditAction(kind: noAction)): EditAction =
+  ## Resolve actions whose positions are known after the render pass mapped
+  ## screen coordinates onto buffer offsets (clicks, Ctrl+click and hover).
+  if immediate.kind != noAction:
+    return immediate
+  result = EditAction(kind: noAction)
   if s.phantomHit >= 0:
     result = EditAction(kind: phantomClick, line: s.phantomHit)
     s.phantomHit = -1
@@ -4059,4 +4112,22 @@ proc draw*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditAction =
     result = EditAction(kind: ctrlHover, pos: s.probeResult)
   elif s.probeActive and s.probeResult < 0:
     discard
+
+proc cancelPointerInteraction*(s: var SynEdit) =
+  ## Abort any pointer gesture owned by this widget (focus loss / Escape).
+  s.mouseDragging = false
+  s.dragStartPos = -1
+  s.scrollGrabbed = false
+  s.clicks = 0
+  s.probeActive = false
+  s.probeResult = -1
+
+proc draw*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditAction =
+  ## Compatibility entry point used by standalone widget tests and simple
+  ## hosts: input handling, rendering and post-render action resolution.
+  ## The application drives the same pieces separately through its input
+  ## router and render pass.
+  let immediate = s.handleInput(e, area, focused)
+  s.render(area, showCursor = focused)
+  result = s.postRenderAction(e, area, immediate)
 

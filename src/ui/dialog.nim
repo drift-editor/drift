@@ -395,6 +395,9 @@ proc cursorAtX(dialog: InputDialog, x: int): int =
     bytePos = nextPos
   dialog.text.len
 
+proc cancelPointerInteraction*(dialog: InputDialog) =
+  dialog.selecting = false
+
 proc handleInput*(dialog: InputDialog, event: Event): bool =
   if not dialog.isVisible:
     return false

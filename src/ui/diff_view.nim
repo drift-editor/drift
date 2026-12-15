@@ -139,9 +139,8 @@ proc render*(dv: DiffView; bounds: Rect; font: Font; focused: bool) =
   let leftArea = rect(bounds.x, paneY, paneW, paneH)
   let rightArea = rect(midX + 1, paneY, rightW, paneH)
 
-  var dummyEvent = Event(kind: NoEvent)
-  discard dv.leftEd.draw(dummyEvent, leftArea, focused)
-  discard dv.rightEd.draw(dummyEvent, rightArea, focused)
+  dv.leftEd.render(leftArea, showCursor = focused)
+  dv.rightEd.render(rightArea, showCursor = focused)
 
 proc handleMouse*(dv: DiffView; e: Event): bool =
   if not dv.bounds.contains(point(e.x, e.y)):
@@ -171,11 +170,11 @@ proc handleMouse*(dv: DiffView; e: Event): bool =
   let rightArea = rect(midX + 1, paneY, dv.bounds.w - paneW - 1, paneH)
 
   if e.kind == MouseDownEvent or e.kind == MouseMoveEvent or e.kind == MouseUpEvent:
-    # Route to appropriate editor
+    # Route pointer input to the appropriate editor without painting.
     if e.x < midX:
-      discard dv.leftEd.draw(e, leftArea, true)
+      discard dv.leftEd.handleInput(e, leftArea, true)
     else:
-      discard dv.rightEd.draw(e, rightArea, true)
+      discard dv.rightEd.handleInput(e, rightArea, true)
 
     # Synchronize scroll if enabled
     if dv.syncScroll and e.kind == MouseMoveEvent:

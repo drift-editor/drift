@@ -215,7 +215,7 @@ proc showUnifiedModelDialog(app: App) =
     # Refresh the dialog to show updated disabled state.
     app.modelSelectDialog.enabledModels = app.config.aiEnabledModels
   app.modelSelectDialog.show()
-  discard app.gi.consume()
+  discard app.interaction.consume()
 
 proc showModelActionMenu(app: App, providerId, model: string) =
   ## Show the action menu for a selected model.
@@ -241,7 +241,7 @@ proc showModelActionMenu(app: App, providerId, model: string) =
     app.contextMenu.addItem("enable", "Enable Model", proc() =
       app.modelSelectDialog.onToggleModel(providerId, model, true))
   app.contextMenu.showAt(app.width div 2, app.height div 2, app.width, app.height)
-  discard app.gi.consume()
+  discard app.interaction.consume()
 
 proc promptBaseUrl(app: App) =
   app.inputDialog.title = "Base URL"

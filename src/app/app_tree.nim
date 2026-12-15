@@ -7,82 +7,6 @@ import ../ui/[file_explorer, git_panel, search_panel, command_palette, context_m
 import app_layout
 
 
-template addOverlays(root, app, layout): untyped =
-  if app.themeSelector.isVisible:
-    let themeNode = newNode("themeSelector")
-    themeNode.bounds = layout.screen
-    themeNode.zIndex = 99
-    themeNode.onMouseDown = proc(n: Node, e: Event): bool =
-      return app.themeSelector.handleInput(e)
-    themeNode.onMouseMove = proc(n: Node, e: Event): bool =
-      let handled = app.themeSelector.handleInput(e)
-      handled
-    themeNode.onMouseWheel = proc(n: Node, e: Event): bool =
-      return app.themeSelector.handleInput(e)
-    themeNode.onKeyDown = proc(n: Node, e: Event): bool =
-      return app.themeSelector.handleInput(e)
-    themeNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      if app.themeSelector.hoverIndex >= 0: curHand else: curDefault)
-    root.addChild(themeNode)
-
-  if app.commandPalette.isVisible:
-    let paletteNode = newNode("commandPalette")
-    paletteNode.bounds = layout.screen
-    paletteNode.zIndex = 100
-    paletteNode.onMouseDown = proc(n: Node, e: Event): bool =
-      return app.commandPalette.handleInput(e)
-    paletteNode.onMouseMove = proc(n: Node, e: Event): bool =
-      let handled = app.commandPalette.handleInput(e)
-      handled
-    paletteNode.onMouseWheel = proc(n: Node, e: Event): bool =
-      return app.commandPalette.handleInput(e)
-    paletteNode.onKeyDown = proc(n: Node, e: Event): bool =
-      return app.commandPalette.handleInput(e)
-    paletteNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      if app.commandPalette.hoverIndex >= 0: curHand else: curDefault)
-    root.addChild(paletteNode)
-
-  if app.contextMenu.isVisible:
-    let menuNode = newNode("contextMenu")
-    menuNode.bounds = app.contextMenu.bounds
-    menuNode.zIndex = 101
-    menuNode.onMouseDown = proc(n: Node, e: Event): bool =
-      return app.contextMenu.handleInput(e)
-    menuNode.onMouseMove = proc(n: Node, e: Event): bool =
-      return app.contextMenu.handleInput(e)
-    menuNode.onKeyDown = proc(n: Node, e: Event): bool =
-      return app.contextMenu.handleInput(e)
-    menuNode.setCursorStyle(curHand)
-    root.addChild(menuNode)
-
-  if app.lspMenu.isVisible:
-    let lspNode = newNode("lspMenu")
-    lspNode.bounds = app.lspMenu.bounds
-    lspNode.zIndex = 102
-    lspNode.onMouseDown = proc(n: Node, e: Event): bool =
-      return app.lspMenu.handleInput(e)
-    lspNode.onMouseMove = proc(n: Node, e: Event): bool =
-      return app.lspMenu.handleInput(e)
-    lspNode.onKeyDown = proc(n: Node, e: Event): bool =
-      return app.lspMenu.handleInput(e)
-    lspNode.setCursorStyle(curHand)
-    root.addChild(lspNode)
-
-  if app.locationPicker.isVisible:
-    let pickerNode = newNode("locationPicker")
-    pickerNode.bounds = app.locationPicker.bounds
-    pickerNode.zIndex = 103
-    pickerNode.onMouseDown = proc(n: Node, e: Event): bool =
-      return app.locationPicker.handleInput(e)
-    pickerNode.onMouseMove = proc(n: Node, e: Event): bool =
-      let handled = app.locationPicker.handleInput(e)
-      handled
-    pickerNode.onKeyDown = proc(n: Node, e: Event): bool =
-      return app.locationPicker.handleInput(e)
-    pickerNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      if app.locationPicker.hoverIndex >= 0: curHand else: curDefault)
-    root.addChild(pickerNode)
-
 template buildWelcomeRoot*(app, layout): Node =
   var root = newNode("welcomeRoot")
   root.bounds = layout.screen
@@ -91,25 +15,15 @@ template buildWelcomeRoot*(app, layout): Node =
   let welcomeNode = newNode("welcomeScreen")
   welcomeNode.bounds = layout.screen
   welcomeNode.zIndex = 1
+  welcomeNode.role = nrWelcome
+  welcomeNode.hitKind = hkWelcome
   welcomeNode.onMouseDown = proc(n: Node, e: Event): bool =
     return app.welcomeScreen.handleMouse(e, app.width, app.height)
   welcomeNode.onMouseMove = proc(n: Node, e: Event): bool =
     discard app.welcomeScreen.handleMouse(e, app.width, app.height)
     true
-  welcomeNode.onKeyDown = proc(n: Node, e: Event): bool =
-    if e.key == KeyEsc:
-      app.hideWelcome()
-      return true
-    false
-  welcomeNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-    for section in app.welcomeScreen.sections:
-      for item in section.items:
-        if item.isHovered:
-          return curHand
-    curDefault)
   root.addChild(welcomeNode)
 
-  addOverlays(root, app, layout)
   root
 
 template buildEditorRoot*(app, layout): Node =
@@ -123,66 +37,57 @@ template buildEditorRoot*(app, layout): Node =
     let editorNode = newNode("editor-" & $paneId)
     editorNode.bounds = app.paneEditorBounds(editorLayout, paneId)
     editorNode.zIndex = 1
-    editorNode.onMouseDown = proc(n: Node, e: Event): bool =
-      discard app.activatePaneAt(editorLayout, e.x, e.y)
-      app.focus = afEditor
-      false
-    editorNode.onMouseMove = proc(n: Node, e: Event): bool =
-      false
-    editorNode.setCursorStyle(curIbeam)
+    editorNode.role = nrEditor
+    editorNode.paneId = paneId
+    editorNode.hitKind = hkEditorText
     root.addChild(editorNode)
 
     let tabNode = newNode("tabBar-" & $paneId)
     tabNode.bounds = app.paneTabsBounds(editorLayout, paneId)
     tabNode.zIndex = 5
+    tabNode.role = nrTabBar
+    tabNode.paneId = paneId
+    tabNode.hitKind = hkTab
     tabNode.onMouseDown = proc(n: Node, e: Event): bool =
       if app.activatePaneAt(editorLayout, e.x, e.y):
         let bar = app.ensurePaneTabBar(app.activePaneId)
-        if bar.handleMouse(point(e.x, e.y), true, e.button):
+        result = bar.handleMouse(point(e.x, e.y), true, e.button)
+        if result:
           app.focus = afTabs
         else:
           app.focus = afEditor
-      false
     tabNode.onMouseMove = proc(n: Node, e: Event): bool =
-      for entry in editorLayout.panes:
-        let b = entry.bounds
-        if e.x >= b.x and e.x < b.x + b.w and e.y >= b.y and e.y < b.y + b.h:
-          app.ensurePaneTabBar(entry.paneId).handleHover(point(e.x, e.y))
+      app.ensurePaneTabBar(paneId).handleHover(point(e.x, e.y))
       true
-    tabNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      for entry in editorLayout.panes:
-        let b = entry.bounds
-        if x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h:
-          if app.ensurePaneTabBar(entry.paneId).hoverCloseTabIndex >= 0:
-            return curHand
-      curDefault)
     root.addChild(tabNode)
 
-  for splitEntry in editorLayout.splits:
+  for splitIdx, splitEntry in editorLayout.splits:
     let splitNode = newNode("editorSplitter")
     let b = splitEntry.bounds
     splitNode.bounds = rect(b.x, b.y, b.w, b.h)
     splitNode.zIndex = 10
+    splitNode.role = nrSplitter
+    splitNode.hitKind = hkSplitter
+    splitNode.paneId = splitIdx
     splitNode.onMouseDown = proc(n: Node, e: Event): bool =
-      for entry in editorLayout.splits:
-        let sb = entry.bounds
-        if e.x >= sb.x and e.x < sb.x + sb.w and e.y >= sb.y and e.y < sb.y + sb.h:
-          app.draggingSplit = entry.node
-          return true
+      let sb = splitEntry.bounds
+      if e.x >= sb.x and e.x < sb.x + sb.w and e.y >= sb.y and e.y < sb.y + sb.h:
+        var cursor = curSizeNS
+        if splitEntry.node != nil and splitEntry.node.orientation == soHorizontal:
+          cursor = curSizeWE
+        return app.interaction.beginInteraction(
+          ikResizeSplit, "editorSplitter", e.button, point(e.x, e.y), cursor,
+          splitIndex = splitIdx)
       false
     splitNode.onMouseMove = proc(n: Node, e: Event): bool = true
-    splitNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      for entry in editorLayout.splits:
-        let sb = entry.bounds
-        if x >= sb.x and x < sb.x + sb.w and y >= sb.y and y < sb.y + sb.h:
-          return if entry.node.orientation == soHorizontal: curSizeWE else: curSizeNS
-      curDefault)
     root.addChild(splitNode)
 
   if app.searchPanel.isVisible and app.searchPanel.inline:
     let inlineSearchNode = newNode("inlineSearch")
     inlineSearchNode.bounds = app.inlineSearchBoundsFor(editorLayout)
     inlineSearchNode.zIndex = 4
+    inlineSearchNode.role = nrPanel
+    inlineSearchNode.hitKind = hkControl
     inlineSearchNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.focus = afSearch
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
@@ -192,10 +97,6 @@ template buildEditorRoot*(app, layout): Node =
     inlineSearchNode.onMouseMove = proc(n: Node, e: Event): bool =
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
       app.searchPanel.handleInlineMouse(ed, e, n.bounds)
-    inlineSearchNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      if app.searchPanel.hoverInput: curIbeam
-      elif app.searchPanel.hoveredButton >= 0: curHand
-      else: curDefault)
     root.addChild(inlineSearchNode)
 
   # Sidebar resize handle
@@ -203,13 +104,12 @@ template buildEditorRoot*(app, layout): Node =
     let resizeNode = newNode("sidebarResize")
     resizeNode.bounds = rect(layout.editor.x - 2, TopBarHeight, 4, max(0, layout.screen.h - TopBarHeight - StatusHeight))
     resizeNode.zIndex = 10
+    resizeNode.role = nrResizeHandle
+    resizeNode.hitKind = hkResizeHandle
     resizeNode.onMouseDown = proc(n: Node, e: Event): bool =
-      app.sidebarDragging = true
-      app.sidebarDragStartX = e.x
-      false
-    resizeNode.onMouseMove = proc(n: Node, e: Event): bool =
-      true
-    resizeNode.setCursorStyle(curSizeWE)
+      app.interaction.beginInteraction(
+        ikResizeSidebar, "sidebarResize", e.button, point(e.x, e.y),
+        curSizeWE, startValue = app.sidebarWidth)
     root.addChild(resizeNode)
 
   # Sidebar nodes (only one visible at a time)
@@ -217,6 +117,8 @@ template buildEditorRoot*(app, layout): Node =
     if app.showGitPanel:
       let gitNode = newNode("gitPanel")
       gitNode.bounds = layout.sidebar
+      gitNode.role = nrPanel
+      gitNode.hitKind = hkPanelBackground
       gitNode.zIndex = 2
       gitNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.focus = afGit
@@ -228,14 +130,12 @@ template buildEditorRoot*(app, layout): Node =
       gitNode.onMouseWheel = proc(n: Node, e: Event): bool =
         discard app.gitPanel.handleMouse(e, n.bounds)
         true
-      gitNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-        if app.gitPanel.hoverCommitInput: curIbeam
-        elif app.gitPanel.hoverRefresh or app.gitPanel.hoverStagedHeader or app.gitPanel.hoverUnstagedHeader or app.gitPanel.hoverCommitBtn or app.gitPanel.hoverActionKind.len > 0 or app.gitPanel.hoverFilePath.len > 0: curHand
-        else: curDefault)
       root.addChild(gitNode)
     elif app.showSearchPanel:
       let searchNode = newNode("searchPanel")
       searchNode.bounds = layout.sidebar
+      searchNode.role = nrPanel
+      searchNode.hitKind = hkPanelBackground
       searchNode.zIndex = 2
       searchNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.focus = afSearch
@@ -249,14 +149,12 @@ template buildEditorRoot*(app, layout): Node =
       searchNode.onMouseWheel = proc(n: Node, e: Event): bool =
         let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
         return app.searchPanel.handleMouse(ed, e, n.bounds, proc(msg: string) = discard)
-      searchNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-        if app.searchPanel.hoverInput: curIbeam
-        elif app.searchPanel.hoveredButton >= 0 or app.searchPanel.hoveredGroupIndex >= 0 or app.searchPanel.hoveredResult >= 0: curHand
-        else: curDefault)
       root.addChild(searchNode)
     elif app.showDebugPanel:
       let debugNode = newNode("debugSidebar")
       debugNode.bounds = layout.sidebar
+      debugNode.role = nrPanel
+      debugNode.hitKind = hkPanelBackground
       debugNode.zIndex = 2
       debugNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.focus = afDebug
@@ -266,14 +164,12 @@ template buildEditorRoot*(app, layout): Node =
         true
       debugNode.onMouseWheel = proc(n: Node, e: Event): bool =
         return app.debugSidebar.handleMouse(e, n.bounds)
-      debugNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-        if app.debugSidebar.hoverBtn.len > 0: curHand
-        elif app.debugSidebar.hoverRow >= 0: curHand
-        else: curDefault)
       root.addChild(debugNode)
     else:
       let explorerNode = newNode("fileExplorer")
       explorerNode.bounds = layout.sidebar
+      explorerNode.role = nrPanel
+      explorerNode.hitKind = hkPanelBackground
       explorerNode.zIndex = 2
       explorerNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.focus = afFiles
@@ -283,8 +179,8 @@ template buildEditorRoot*(app, layout): Node =
         true
       explorerNode.onMouseWheel = proc(n: Node, e: Event): bool =
         return app.fileExplorer.handleMouse(e, n.bounds)
-      explorerNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-        if app.fileExplorer.hoveredNode != nil: curHand else: curDefault)
+      explorerNode.onMouseUp = proc(n: Node, e: Event): bool =
+        return app.fileExplorer.handleMouse(e, n.bounds)
       root.addChild(explorerNode)
 
   # Right panel resize handle
@@ -292,19 +188,20 @@ template buildEditorRoot*(app, layout): Node =
     let rightResizeNode = newNode("rightPanelResize")
     rightResizeNode.bounds = rect(layout.rightPanel.x - 2, TopBarHeight, 4, max(0, layout.screen.h - TopBarHeight - StatusHeight))
     rightResizeNode.zIndex = 10
+    rightResizeNode.role = nrResizeHandle
+    rightResizeNode.hitKind = hkResizeHandle
     rightResizeNode.onMouseDown = proc(n: Node, e: Event): bool =
-      app.aiPanelDragging = true
-      app.aiPanelDragStartX = e.x
-      false
-    rightResizeNode.onMouseMove = proc(n: Node, e: Event): bool =
-      true
-    rightResizeNode.setCursorStyle(curSizeWE)
+      app.interaction.beginInteraction(
+        ikResizeRightPanel, "rightPanelResize", e.button, point(e.x, e.y),
+        curSizeWE, startValue = app.aiPanelWidth)
     root.addChild(rightResizeNode)
 
   # Right panel node
   if app.aiPanelVisible:
     let aiNode = newNode("aiPanel")
     aiNode.bounds = layout.rightPanel
+    aiNode.role = nrPanel
+    aiNode.hitKind = hkPanelBackground
     aiNode.zIndex = 2
     aiNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.focus = afAiPanel
@@ -316,11 +213,6 @@ template buildEditorRoot*(app, layout): Node =
     aiNode.onMouseWheel = proc(n: Node, e: Event): bool =
       discard app.aiPanel.handleMouse(e, n.bounds)
       true
-    aiNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      if app.aiPanel.hoverNewChat or app.aiPanel.hoverStop or app.aiPanel.hoverModelMenu or
-         app.aiPanel.hoverPlanMode or app.aiPanel.hoverVariants: curHand
-      elif app.aiPanel.hoverInput: curIbeam
-      else: curDefault)
     root.addChild(aiNode)
 
   # Terminal node
@@ -329,21 +221,16 @@ template buildEditorRoot*(app, layout): Node =
     termNode.bounds = rect(layout.term.x, layout.term.y + TerminalHeaderHeight,
                            layout.term.w, max(0, layout.term.h - TerminalHeaderHeight))
     termNode.zIndex = 3
-    termNode.onMouseDown = proc(n: Node, e: Event): bool =
-      app.focus = afTerminal
-      false
-    termNode.onMouseMove = proc(n: Node, e: Event): bool =
-      true
-    termNode.setCursorStyle(curIbeam)
+    termNode.role = nrEditor
+    termNode.hitKind = hkEditorText
     root.addChild(termNode)
 
   # Status bar container (rendered as a whole; clickable sections are child nodes)
   let statusNode = newNode("statusBar")
   statusNode.bounds = layout.status
   statusNode.zIndex = 4
-  statusNode.onMouseMove = proc(n: Node, e: Event): bool =
-    app.statusBar.hoverRightIndex = app.rightSectionIndexAt(n.bounds, e.x, e.y)
-    true
+  statusNode.role = nrStatusBar
+  statusNode.hitKind = hkOverlayBackground
   root.addChild(statusNode)
 
   # Clickable sections as child nodes — event delegation via node tree
@@ -352,6 +239,7 @@ template buildEditorRoot*(app, layout): Node =
     let aiNode = newNode("aiSection")
     aiNode.bounds = aiBounds
     aiNode.zIndex = 5
+    aiNode.hitKind = hkStatusSection
     aiNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.aiPanelVisible = not app.aiPanelVisible
       if app.aiPanelVisible:
@@ -360,7 +248,6 @@ template buildEditorRoot*(app, layout): Node =
       elif app.focus == afAiPanel:
         app.focus = afEditor
       true
-    aiNode.setCursorStyle(curHand)
     statusNode.addChild(aiNode)
 
   let lspBounds = app.lspSectionBounds(layout.status)
@@ -368,10 +255,10 @@ template buildEditorRoot*(app, layout): Node =
     let lspNode = newNode("lspSection")
     lspNode.bounds = lspBounds
     lspNode.zIndex = 5
+    lspNode.hitKind = hkStatusSection
     lspNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.showLSPServerMenu(lspNode.bounds)
       true
-    lspNode.setCursorStyle(curHand)
     statusNode.addChild(lspNode)
 
   let branchBounds = app.branchSectionBounds(layout.status)
@@ -379,10 +266,10 @@ template buildEditorRoot*(app, layout): Node =
     let branchNode = newNode("branchSection")
     branchNode.bounds = branchBounds
     branchNode.zIndex = 5
+    branchNode.hitKind = hkStatusSection
     branchNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.showBranchMenu(branchNode.bounds)
       true
-    branchNode.setCursorStyle(curHand)
     statusNode.addChild(branchNode)
 
   let diagBounds = app.diagSectionBounds(layout.status)
@@ -390,11 +277,11 @@ template buildEditorRoot*(app, layout): Node =
     let diagNode = newNode("diagSection")
     diagNode.bounds = diagBounds
     diagNode.zIndex = 5
+    diagNode.hitKind = hkStatusSection
     diagNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.showTerminal = true
       app.bottomPanelTab = "problems"
       true
-    diagNode.setCursorStyle(curHand)
     statusNode.addChild(diagNode)
 
   # Line-ending and encoding clickable sections
@@ -405,6 +292,7 @@ template buildEditorRoot*(app, layout): Node =
       let leNode = newNode("lineEndingSection")
       leNode.bounds = leBounds
       leNode.zIndex = 5
+      leNode.hitKind = hkStatusSection
       leNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.contextMenu.clear()
         let anchor = n.bounds
@@ -436,7 +324,6 @@ template buildEditorRoot*(app, layout): Node =
             app.updateStatus())
         app.contextMenu.showAt(anchor.x, anchor.y - app.contextMenu.bounds.h, app.width, app.height)
         true
-      leNode.setCursorStyle(curHand)
       statusNode.addChild(leNode)
 
   let encIdx = app.statusBar.encodingIndex
@@ -446,6 +333,7 @@ template buildEditorRoot*(app, layout): Node =
       let encNode = newNode("encodingSection")
       encNode.bounds = encBounds
       encNode.zIndex = 5
+      encNode.hitKind = hkStatusSection
       encNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.contextMenu.clear()
         let anchor = n.bounds
@@ -471,7 +359,6 @@ template buildEditorRoot*(app, layout): Node =
                 discard app.notificationManager.error("Failed to re-open: " & ex.msg))
         app.contextMenu.showAt(anchor.x, anchor.y - app.contextMenu.bounds.h, app.width, app.height)
         true
-      encNode.setCursorStyle(curHand)
       statusNode.addChild(encNode)
 
   # Title bar buttons node
@@ -479,6 +366,7 @@ template buildEditorRoot*(app, layout): Node =
   titleNode.bounds = rect(layout.topBar.x, layout.topBar.y,
                           TitleBarButtonWidth * TitleBarButtonCount, layout.topBar.h)
   titleNode.zIndex = 6
+  titleNode.hitKind = hkControl
   titleNode.onMouseDown = proc(n: Node, e: Event): bool =
     if e.y < TopBarHeight and e.x < TitleBarButtonWidth * TitleBarButtonCount:
       let btnIdx = e.x div TitleBarButtonWidth
@@ -525,7 +413,6 @@ template buildEditorRoot*(app, layout): Node =
     false
   titleNode.onMouseMove = proc(n: Node, e: Event): bool =
     true
-  titleNode.setCursorStyle(curHand)
   root.addChild(titleNode)
 
   let editorActionsNode = newNode("editorActions")
@@ -533,6 +420,7 @@ template buildEditorRoot*(app, layout): Node =
     max(0, layout.topBar.w - EditorActionButtonCount * TitleBarButtonWidth),
     0, EditorActionButtonCount * TitleBarButtonWidth, TopBarHeight)
   editorActionsNode.zIndex = 6
+  editorActionsNode.hitKind = hkControl
   editorActionsNode.onMouseDown = proc(n: Node, e: Event): bool =
     if e.button != LeftButton:
       return false
@@ -547,7 +435,6 @@ template buildEditorRoot*(app, layout): Node =
       app.commands.exec("editor.splitDown")
     true
   editorActionsNode.onMouseMove = proc(n: Node, e: Event): bool = true
-  editorActionsNode.setCursorStyle(curHand)
   root.addChild(editorActionsNode)
 
   # Terminal header drag/close node
@@ -555,6 +442,8 @@ template buildEditorRoot*(app, layout): Node =
     let termHeaderNode = newNode("terminalHeader")
     termHeaderNode.bounds = layout.termHeader
     termHeaderNode.zIndex = 7
+    termHeaderNode.role = nrResizeHandle
+    termHeaderNode.hitKind = hkResizeHandle
     termHeaderNode.onMouseDown = proc(n: Node, e: Event): bool =
       let hdr = layout.termHeader
       # Close button (rightmost ~30px)
@@ -575,17 +464,9 @@ template buildEditorRoot*(app, layout): Node =
         return true
       else:
         # Drag handle area
-        app.terminalDragging = true
-        app.terminalDragStartY = e.y
-        app.terminalDragStartHeight = app.terminalHeight
-        return true
-    termHeaderNode.onMouseMove = proc(n: Node, e: Event): bool =
-      true
-    termHeaderNode.setCursorResolver(proc(n: Node, x, y: int): CursorKind =
-      let hdr = layout.termHeader
-      if x > hdr.x + hdr.w - 30: curHand
-      elif x < hdr.x + 90 * 3: curHand
-      else: curSizeNS)
+        return app.interaction.beginInteraction(
+          ikResizeTerminal, "terminalHeader", e.button, point(e.x, e.y),
+          curSizeNS, startValue = app.terminalHeight)
     root.addChild(termHeaderNode)
 
     # Diagnostics panel mouse routing node
@@ -594,6 +475,8 @@ template buildEditorRoot*(app, layout): Node =
       diagPanelNode.bounds = rect(layout.term.x, layout.term.y + TerminalHeaderHeight,
                                   layout.term.w, max(0, layout.term.h - TerminalHeaderHeight))
       diagPanelNode.zIndex = 8
+      diagPanelNode.role = nrPanel
+      diagPanelNode.hitKind = hkPanelBackground
       diagPanelNode.onMouseDown = proc(n: Node, e: Event): bool =
         return app.diagPanel.handleMouse(e, n.bounds)
       diagPanelNode.onMouseMove = proc(n: Node, e: Event): bool =
@@ -601,7 +484,6 @@ template buildEditorRoot*(app, layout): Node =
         true
       diagPanelNode.onMouseWheel = proc(n: Node, e: Event): bool =
         return app.diagPanel.handleMouse(e, n.bounds)
-      diagPanelNode.setCursorStyle(curDefault)
       root.addChild(diagPanelNode)
 
     # Debug panel mouse routing node
@@ -610,6 +492,8 @@ template buildEditorRoot*(app, layout): Node =
       debugPanelNode.bounds = rect(layout.term.x, layout.term.y + TerminalHeaderHeight,
                                    layout.term.w, max(0, layout.term.h - TerminalHeaderHeight))
       debugPanelNode.zIndex = 8
+      debugPanelNode.role = nrPanel
+      debugPanelNode.hitKind = hkPanelBackground
       debugPanelNode.onMouseDown = proc(n: Node, e: Event): bool =
         return app.debugPanel.handleMouse(e, n.bounds)
       debugPanelNode.onMouseMove = proc(n: Node, e: Event): bool =
@@ -617,10 +501,8 @@ template buildEditorRoot*(app, layout): Node =
         true
       debugPanelNode.onMouseWheel = proc(n: Node, e: Event): bool =
         return app.debugPanel.handleMouse(e, n.bounds)
-      debugPanelNode.setCursorStyle(curDefault)
       root.addChild(debugPanelNode)
 
-  addOverlays(root, app, layout)
   root
 
 template buildNodeTree*(app, layout): Node =

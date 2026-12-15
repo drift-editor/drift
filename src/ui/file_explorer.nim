@@ -195,6 +195,12 @@ proc ensureSelectedVisible(explorer: FileExplorer, bounds: Rect) =
 
 # Input Handling
 
+proc isDraggingScrollbar*(explorer: FileExplorer): bool {.inline.} =
+  explorer.scrollbarDragging
+
+proc cancelPointerInteraction*(explorer: FileExplorer) =
+  explorer.scrollbarDragging = false
+
 proc handleMouse*(explorer: FileExplorer, e: Event, bounds: Rect): bool =
   if not explorer.isVisible:
     return false

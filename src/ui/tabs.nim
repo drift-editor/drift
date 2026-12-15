@@ -142,51 +142,67 @@ proc setBounds*(bar: TabBar, bounds: Rect) =
 
 # Input
 
+type
+  TabHitKind* = enum
+    thNone
+    thTab
+    thClose
+
+proc closeBounds(tab: Tab): Rect =
+  rect(
+    tab.bounds.x + tab.bounds.w - CloseButtonSize - 6,
+    tab.bounds.y + (TabHeight - CloseButtonSize) div 2,
+    CloseButtonSize,
+    CloseButtonSize
+  )
+
+proc hitTest*(bar: TabBar; pos: Point): tuple[kind: TabHitKind; tabId: string; index: int] =
+  ## Single source of truth for tab and close-button hit testing. Used by both
+  ## input handling and the app's centralized hit tester / cursor resolution.
+  result = (thNone, "", -1)
+  if not bar.bounds.contains(pos):
+    return
+  for i, tab in bar.tabs:
+    if tab.bounds.contains(pos):
+      if closeBounds(tab).contains(pos):
+        return (thClose, tab.id, i)
+      return (thTab, tab.id, i)
+
 proc handleMouse*(bar: TabBar, pos: Point, pressed: bool, button: MouseButton = LeftButton): bool =
   if not bar.bounds.contains(pos):
     return false
-  for tab in bar.tabs:
-    if tab.bounds.contains(pos):
-      if pressed and button == MiddleButton:
-        if bar.onTabMiddleClose != nil:
-          bar.onTabMiddleClose(tab.id)
-        elif bar.onTabClose != nil:
-          bar.onTabClose(tab.id)
-        else:
-          discard bar.removeTab(tab.id)
-        return true
-      let closeBounds = rect(
-        tab.bounds.x + tab.bounds.w - CloseButtonSize - 6,
-        tab.bounds.y + (TabHeight - CloseButtonSize) div 2,
-        CloseButtonSize,
-        CloseButtonSize
-      )
-      if pressed and closeBounds.contains(pos) and button == LeftButton:
-        if bar.onTabClose != nil:
-          bar.onTabClose(tab.id)
-        else:
-          discard bar.removeTab(tab.id)
-        return true
-      if pressed and button == LeftButton:
-        discard bar.setActiveTab(tab.id)
+  let hit = bar.hitTest(pos)
+  if hit.kind == thTab:
+    let tab = bar.tabs[hit.index]
+    if pressed and button == MiddleButton:
+      if bar.onTabMiddleClose != nil:
+        bar.onTabMiddleClose(tab.id)
+      elif bar.onTabClose != nil:
+        bar.onTabClose(tab.id)
+      else:
+        discard bar.removeTab(tab.id)
       return true
+    if pressed and button == LeftButton:
+      discard bar.setActiveTab(tab.id)
+    return true
+  elif hit.kind == thClose:
+    let tab = bar.tabs[hit.index]
+    if pressed and button == LeftButton:
+      if bar.onTabClose != nil:
+        bar.onTabClose(tab.id)
+      else:
+        discard bar.removeTab(tab.id)
+      return true
+    return true
   true
 
 proc handleHover*(bar: TabBar, pos: Point) =
   bar.hoverCloseTabIndex = -1
   if not bar.bounds.contains(pos):
     return
-  for i, tab in bar.tabs:
-    if tab.bounds.contains(pos):
-      let closeBounds = rect(
-        tab.bounds.x + tab.bounds.w - CloseButtonSize - 6,
-        tab.bounds.y + (TabHeight - CloseButtonSize) div 2,
-        CloseButtonSize,
-        CloseButtonSize
-      )
-      if closeBounds.contains(pos):
-        bar.hoverCloseTabIndex = i
-      return
+  let hit = bar.hitTest(pos)
+  if hit.kind == thClose:
+    bar.hoverCloseTabIndex = hit.index
 
 # Rendering
 

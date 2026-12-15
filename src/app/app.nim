@@ -22,22 +22,12 @@ import ../utils/text
 import ../utils/file_watcher
 import ../utils/file_search
 import ../utils/file
-import app_layout, app_cursors, event_router, app_tree, app_commands, app_palette, commands
+import app_layout, hit_test, event_router, app_tree, app_commands, app_palette, commands
+import interaction
 import macos_capture
 import ../ui/diff_view
 
 type
-  AppFocus = enum
-    afEditor
-    afFiles
-    afGit
-    afSearch
-    afDebug
-    afDebugPanel
-    afAiPanel
-    afTerminal
-    afTabs
-
   Buffer = object
     id: int
     documentId: int
@@ -76,7 +66,6 @@ type
     statusFm: FontMetrics
     tooltipFont: Font
     tooltipFm: FontMetrics
-    focus: AppFocus
     screen*: AppScreen
     sidebarVisible: bool
     showGitPanel: bool
@@ -84,12 +73,7 @@ type
     showDebugPanel: bool
     showTerminal: bool
     terminalHeight: int
-    terminalDragging: bool
-    terminalDragStartY: int
-    terminalDragStartHeight: int
     sidebarWidth: int
-    sidebarDragging: bool
-    sidebarDragStartX: int
 
     # Diagnostics panel
     diagPanel: DiagnosticsPanel
@@ -123,8 +107,6 @@ type
     # AI Panel
     aiPanelVisible: bool
     aiPanelWidth: int
-    aiPanelDragging: bool
-    aiPanelDragStartX: int
     aiPanel: AIPanel
 
     # AI Thread
@@ -136,7 +118,7 @@ type
     # Componentization
     rootNode*: Node
     commands*: CommandRegistry
-    gi*: GlobalInput
+    interaction*: InteractionController
 
     # Buffers
     buffers: seq[Buffer]
@@ -146,7 +128,6 @@ type
     nextPaneId: int
     nextBufferId: int
     paneTabBars: Table[int, TabBar]
-    draggingSplit: EditorPaneNode
     recentFiles: seq[RecentFileEntry]
 
     # Marker management (parallel to buffers)
@@ -188,8 +169,15 @@ type
     hoverRequestPath: string
     hoverRequestId: int
     hoverNextRequestId: int
-    mouseX, mouseY: int
-    lastCursor: CursorKind
+    # Per-frame input deferred to the post-render action resolution step.
+    editorInputActive: bool
+    editorInputPaneId: int
+    editorInputEvent: Event
+    editorInputImmediate: EditAction
+    terminalInputActive: bool
+    terminalInputEvent: Event
+    terminalInputImmediate: TermAction
+    terminalInputBounds: coords.Rect
     lastStatusText: string
     lastCurrentLine, lastCurrentCol: int
     lastKeybindingsMtime: float
@@ -198,6 +186,19 @@ type
 
 const
   TerminalHeight = 200
+
+proc focus*(app: App): AppFocus {.inline.} =
+  app.interaction.focus.area
+proc `focus=`*(app: App; area: AppFocus) {.inline.} =
+  app.interaction.focus.area = area
+proc mouseX*(app: App): int {.inline.} =
+  app.interaction.pointer.pos.x
+proc `mouseX=`*(app: App; x: int) {.inline.} =
+  app.interaction.pointer.pos.x = x
+proc mouseY*(app: App): int {.inline.} =
+  app.interaction.pointer.pos.y
+proc `mouseY=`*(app: App; y: int) {.inline.} =
+  app.interaction.pointer.pos.y = y
 
 proc editorTheme(app: App): synTheme.Theme =
   ## Build a SynEdit theme from the current UI theme, respecting bracketHighlight config.
@@ -286,7 +287,7 @@ proc showInlineSearch*(app: App) =
   app.focus = afSearch
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
-  var app = App(config: config, initialAiAgent: config.aiAgent, focus: afEditor, screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
+  var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
   app.aiPanel.subtitle = aiSubtitle(config)
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
@@ -324,7 +325,7 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
       app.contextMenu.addItem("apikey", "Set API Key", proc() = app.promptApiKey())
       app.contextMenu.addItem("baseurl", "Set Base URL", proc() = app.promptBaseUrl())
     app.contextMenu.showAt(x, y, app.width, app.height)
-    discard app.gi.consume()
+    discard app.interaction.consume()
   app.aiPanel.onModelMenu = proc(x, y: int) =
     app.showUnifiedModelDialog()
   app.aiPanel.onPlanModeToggle = proc() =
@@ -338,7 +339,7 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     for eff in reasoningVariants(providerId):
       app.contextMenu.addItem(eff, capitalizeAscii(eff), app.makeSelectEffortAction(eff))
     app.contextMenu.showAt(x, y, app.width, app.height)
-    discard app.gi.consume()
+    discard app.interaction.consume()
   app.refreshThinkingControls()
   return app
 
@@ -365,6 +366,9 @@ include app_git
 
 include app_debug
 include app_editor
+include app_hit_test
+include app_cursors
+include app_interaction
 
 # Forward declarations for public API procs defined after init.
 proc openFile*(app: App, path: string): bool
@@ -532,7 +536,6 @@ proc init*(app: App) =
   # Overlays
   app.commandPalette = newCommandPalette()
   app.themeSelector = newThemeSelector()
-  app.gi = GlobalInput()
   app.commands = newCommandRegistry()
   app.searchPanel = newSearchPanel(app.uiFont, app.uiFm, app.config)
   app.searchPanel.onWorkspaceResultClick = proc(path: string; line, col: int) =
@@ -848,442 +851,10 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     let waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
     discard waitEvent(e, waitMs, {WantTextInput})
 
-    # Event handling: componentized tree + command system
-    app.gi.lastEvent = e
-    app.gi.consumed = false
-    if e.kind == MouseDownEvent or e.kind == MouseMoveEvent or e.kind == MouseUpEvent:
-      app.mouseX = e.x
-      app.mouseY = e.y
-      app.gi.mouseX = e.x
-      app.gi.mouseY = e.y
-
-    # 1. Modals always win first
-    if app.inputDialog.isVisible and app.inputDialog.handleInput(e):
-      discard app.gi.consume()
-    elif app.modelSelectDialog.isVisible and app.modelSelectDialog.handleInput(e):
-      discard app.gi.consume()
-    elif app.dialogManager.isModalActive() and app.dialogManager.handleInput(e):
-      discard app.gi.consume()
-    elif app.themeSelector.isVisible and app.themeSelector.handleInput(e):
-      discard app.gi.consume()
-    elif app.locationPicker.isVisible and app.locationPicker.handleInput(e):
-      discard app.gi.consume()
-    elif app.contextMenu.isVisible and app.contextMenu.handleInput(e):
-      discard app.gi.consume()
-    elif app.lspMenu.isVisible and app.lspMenu.handleInput(e):
-      discard app.gi.consume()
-    elif app.branchMenu.isVisible and app.branchMenu.handleInput(e):
-      discard app.gi.consume()
-
-    # 2. Welcome screen mouse handling (when visible)
-    if app.screen == asWelcome and e.kind in {MouseDownEvent, MouseMoveEvent}:
-      if app.welcomeScreen.handleMouse(e, app.width, app.height):
-        discard app.gi.consume()
-
-    # 3. Build node tree and route mouse through it
+    # Central authoritative input dispatch.
     app.rootNode = buildNodeTree(app, layout)
-    if e.kind in {MouseDownEvent, MouseMoveEvent, MouseUpEvent, MouseWheelEvent}:
-      let mk = case e.kind
-        of MouseDownEvent: mkDown
-        of MouseMoveEvent: mkMove
-        of MouseUpEvent: mkUp
-        of MouseWheelEvent: mkWheel
-        else: mkDown
-      if app.gi.dispatchMouse(app.rootNode, mk):
-        discard
-
-    # Diff view mouse handling (when active, after node tree dispatch)
-    let isDiffBuffer = app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
-                       app.buffers[app.currentBuffer].diffPath.len > 0
-    if isDiffBuffer and app.diffView != nil and not app.gi.isConsumed and
-       e.kind in {MouseDownEvent, MouseMoveEvent, MouseUpEvent, MouseWheelEvent} and
-       editorBounds.contains(point(e.x, e.y)):
-      if app.diffView.handleMouse(e):
-        app.focus = afEditor
-        discard app.gi.consume()
-
-    # 3. Handle window-level events
-    if not app.gi.isConsumed:
-      case e.kind
-      of QuitEvent, WindowCloseEvent:
-        running = false
-        discard app.gi.consume()
-      of WindowResizeEvent:
-        app.width = e.x
-        app.height = e.y
-        discard app.gi.consume()
-      else:
-        discard
-
-    # 4. Keyboard routing: overlays -> focus component -> global commands -> Esc
-    # Editor and Terminal handle keys in their draw() during render phase;
-    # they receive the raw event as long as nothing above consumes it.
-    if not app.gi.isConsumed and e.kind == KeyDownEvent:
-      # Overlays always win first
-      if app.themeSelector.isVisible and app.themeSelector.handleInput(e):
-        discard app.gi.consume()
-      elif app.commandPalette.isVisible and app.commandPalette.handleInput(e):
-        discard app.gi.consume()
-      elif app.focus == afEditor and app.currentBuffer >= 0 and
-           app.currentBuffer < app.buffers.len and app.comp.active and
-           app.comp.handleKey(e, app.buffers[app.currentBuffer].ed):
-        discard app.gi.consume()
-      # Focus-driven sidebar widgets (only when they have focus)
-      elif app.focus == afSearch and app.searchPanel.isVisible and app.searchPanel.inline:
-        let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-        if app.searchPanel.handleInput(ed, e):
-          discard app.gi.consume()
-        elif app.commands.dispatch(e):
-          discard app.gi.consume()
-        if not app.searchPanel.isVisible:
-          app.focus = afEditor
-      elif app.focus == afFiles and app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel:
-        if app.fileExplorer.handleInput(e, sidebarBounds):
-          discard app.gi.consume()
-      elif app.focus == afGit and app.sidebarVisible and app.showGitPanel:
-        if app.gitPanel.handleInput(e):
-          discard app.gi.consume()
-      elif app.focus == afSearch and app.sidebarVisible and app.showSearchPanel:
-        let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-        if app.searchPanel.handleInput(ed, e):
-          discard app.gi.consume()
-        elif app.commands.dispatch(e):
-          discard app.gi.consume()
-      elif app.focus == afDebug and app.sidebarVisible and app.showDebugPanel:
-        if app.debugSidebar.handleInput(e):
-          discard app.gi.consume()
-      elif app.focus == afAiPanel and app.aiPanelVisible:
-        if app.aiPanel.handleKey(e):
-          discard app.gi.consume()
-      elif app.focus == afDebugPanel and app.bottomPanelTab == "debug":
-        if app.debugPanel.handleKey(e):
-          discard app.gi.consume()
-      # Global commands (Ctrl+T, Ctrl+F, etc.)
-      elif app.commands.dispatch(e):
-        discard app.gi.consume()
-      # Esc closes visible overlays/panels
-      elif e.key == KeyEsc:
-        if app.themeSelector.isVisible:
-          app.themeSelector.cancel()
-          discard app.gi.consume()
-        elif app.locationPicker.isVisible:
-          app.locationPicker.cancel()
-          discard app.gi.consume()
-        elif app.searchPanel.isVisible:
-          let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-          app.searchPanel.hide(ed)
-          app.focus = afEditor
-          discard app.gi.consume()
-        elif app.commandPalette.isVisible:
-          app.commandPalette.hide()
-          discard app.gi.consume()
-        elif app.aiPanelVisible:
-          app.aiPanelVisible = false
-          if app.focus == afAiPanel:
-            app.focus = afEditor
-          discard app.gi.consume()
-        elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
-             app.buffers[app.currentBuffer].diffPath.len > 0:
-          app.closeBuffer(app.currentBuffer)
-          app.focus = afEditor
-          discard app.gi.consume()
-        if app.tooltip.visible:
-          app.tooltip.hideTooltip()
-
-    # 5. Text input passthrough for overlays and focus sidebar widgets
-    if not app.gi.isConsumed and e.kind == TextInputEvent:
-      if app.commandPalette.isVisible:
-        if app.commandPalette.handleInput(e):
-          discard app.gi.consume()
-      elif app.focus == afSearch and app.searchPanel.isVisible and app.searchPanel.inline:
-        let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-        if app.searchPanel.handleInput(ed, e):
-          discard app.gi.consume()
-      elif app.focus == afGit and app.showGitPanel:
-        if app.gitPanel.handleTextInput(e):
-          discard app.gi.consume()
-      elif app.focus == afSearch and app.showSearchPanel:
-        let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-        if app.searchPanel.handleInput(ed, e):
-          discard app.gi.consume()
-      elif app.focus == afDebug and app.showDebugPanel:
-        if app.debugSidebar.handleInput(e):
-          discard app.gi.consume()
-      elif app.focus == afDebugPanel and app.bottomPanelTab == "debug":
-        if app.debugPanel.handleTextInput(e):
-          discard app.gi.consume()
-      elif app.focus == afAiPanel and app.aiPanelVisible:
-        if app.aiPanel.handleTextInput(e):
-          discard app.gi.consume()
-
-    # 6. Global mouse side-effects (tooltip hide, terminal drag, hover cancel)
-    if e.kind == MouseDownEvent:
-      app.comp.dismiss()
-      if app.tooltip.visible:
-        app.tooltip.hideTooltip()
-      if app.lspThread != nil: app.lspThread.cancelHover()
-      app.clearHoverState()
-      # Status bar click handling for line-ending / encoding sections.
-      if e.button == LeftButton:
-        let idx = rightSectionIndexAt(app, statusBounds, e.x, e.y)
-        if idx == app.statusBar.lineEndingIndex and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-          var b = app.buffers[app.currentBuffer]
-          if b.path.len > 0 and not b.isImage and b.diffPath.len == 0:
-            let text = b.ed.fullText
-            let hasCRLF = text.contains("\c\L")
-            if hasCRLF:
-              b.ed.setText(text.replace("\c\L", "\L"))
-            else:
-              b.ed.setText(text.replace("\L", "\c\L"))
-            b.ed.markChanged()
-            b.lastChanged = true
-            app.updateBufferTab(app.currentBuffer)
-            app.syncDocumentViews()
-            app.updateTitle()
-            app.updateStatus()
-            discard app.gi.consume()
-        elif idx == app.statusBar.encodingIndex and app.statusBar.encodingIndex >= 0:
-          # UTF-8 is the only supported encoding for now; show a notification.
-          discard app.notificationManager.info("Encoding is fixed to UTF-8")
-      # Right-click context menu
-      if e.button == RightButton:
-        let termH = if app.showTerminal: app.terminalHeight else: 0
-        let inExplorer = app.sidebarVisible and not app.showSearchPanel and not app.showGitPanel and not app.showDebugPanel and
-                         e.x < editorBounds.x and e.y >= TopBarHeight and e.y < app.height - StatusHeight - termH
-        if inExplorer:
-          let node = app.fileExplorer.nodeAt(e.x, e.y, sidebarBounds)
-          var callbacks = ExplorerMenuCallbacks()
-          callbacks.onOpenFile = proc(path: string) =
-            if fileExists(path): discard app.openBuffer(path)
-          callbacks.onReveal = proc(path: string) =
-            try:
-              when defined(macosx):
-                discard startProcess("/usr/bin/open", args = ["-R", path], options = {poUsePath})
-              else:
-                discard startProcess("/usr/bin/open", args = [path], options = {poUsePath})
-            except CatchableError: discard
-          callbacks.onCopyPath = proc(path: string) =
-            putClipboardText(path)
-            app.pushClipboardHistory(path)
-          callbacks.onCopyRelativePath = proc(path: string) =
-            let rel = relativePath(path, app.fileExplorer.rootPath)
-            putClipboardText(rel)
-            app.pushClipboardHistory(rel)
-          callbacks.onNewFile = proc(dir: string) =
-            app.inputDialog.title = "New File"
-            app.inputDialog.prompt = "Enter file name:"
-            app.inputDialog.text = ""
-            app.inputDialog.centerOnScreen(app.width, app.height)
-            app.inputDialog.onResult = proc(confirmed: bool, text: string) =
-              if confirmed and text.len > 0:
-                let newPath = dir / text
-                try:
-                  writeFile(newPath, "")
-                  app.fileExplorer.refresh()
-                  discard app.openBuffer(newPath)
-                except CatchableError as err:
-                  discard app.notificationManager.error("Failed to create file: " & err.msg)
-            app.inputDialog.show()
-          callbacks.onNewFolder = proc(dir: string) =
-            app.inputDialog.title = "New Folder"
-            app.inputDialog.prompt = "Enter folder name:"
-            app.inputDialog.text = ""
-            app.inputDialog.centerOnScreen(app.width, app.height)
-            app.inputDialog.onResult = proc(confirmed: bool, text: string) =
-              if confirmed and text.len > 0:
-                let newPath = dir / text
-                try:
-                  createDir(newPath)
-                  app.fileExplorer.refresh()
-                except CatchableError as err:
-                  discard app.notificationManager.error("Failed to create folder: " & err.msg)
-            app.inputDialog.show()
-          callbacks.onRefresh = proc() = app.fileExplorer.refresh()
-          callbacks.onCollapseAll = proc() = app.fileExplorer.collapseAll()
-          callbacks.onPaste = proc(dir: string) =
-            let clip = getClipboardText()
-            if clip.len > 0 and fileExists(clip):
-              let dest = dir / clip.extractFilename
-              try:
-                copyFile(clip, dest)
-                app.fileExplorer.refresh()
-              except CatchableError as err:
-                discard app.notificationManager.error("Failed to paste: " & err.msg)
-          callbacks.onRenameFile = proc(path: string) =
-            app.inputDialog.title = "Rename File"
-            app.inputDialog.prompt = "Enter new name:"
-            app.inputDialog.text = path.extractFilename
-            app.inputDialog.centerOnScreen(app.width, app.height)
-            app.inputDialog.onResult = proc(confirmed: bool, text: string) =
-              if confirmed and text.len > 0 and text != path.extractFilename:
-                let newPath = path.parentDir / text
-                try:
-                  moveFile(path, newPath)
-                  for i, b in app.buffers:
-                    if b.path == path:
-                      app.buffers[i].path = newPath
-                      app.updateBufferTab(i)
-                  app.fileExplorer.refresh()
-                except CatchableError as err:
-                  discard app.notificationManager.error("Failed to rename: " & err.msg)
-            app.inputDialog.show()
-          callbacks.onRenameFolder = proc(path: string) =
-            app.inputDialog.title = "Rename Folder"
-            app.inputDialog.prompt = "Enter new name:"
-            app.inputDialog.text = path.extractFilename
-            app.inputDialog.centerOnScreen(app.width, app.height)
-            app.inputDialog.onResult = proc(confirmed: bool, text: string) =
-              if confirmed and text.len > 0 and text != path.extractFilename:
-                let newPath = path.parentDir / text
-                try:
-                  moveDir(path, newPath)
-                  for i, b in app.buffers:
-                    if pathStartsWith(b.path, path):
-                      app.buffers[i].path = newPath / b.path.replace('\\', '/').relativePath(path.replace('\\', '/'))
-                  app.fileExplorer.refresh()
-                except CatchableError as err:
-                  discard app.notificationManager.error("Failed to rename: " & err.msg)
-            app.inputDialog.show()
-          callbacks.onDeleteFile = proc(path: string) =
-            let dlg = newOkCancelDialog("Delete File", "Are you sure you want to delete " & path.extractFilename & "?", app.uiFont, proc(res: DialogResult) =
-              if res == drOk:
-                try:
-                  removeFile(path)
-                  for i in countdown(app.buffers.high, 0):
-                    if app.buffers[i].path == path:
-                      app.closeBuffer(i)
-                  app.fileExplorer.refresh()
-                except CatchableError as err:
-                  discard app.notificationManager.error("Failed to delete: " & err.msg)
-            )
-            dlg.centerOnScreen(app.width, app.height)
-            app.dialogManager.show(dlg)
-          callbacks.onDeleteFolder = proc(path: string) =
-            let dlg = newOkCancelDialog("Delete Folder", "Are you sure you want to delete " & path.extractFilename & "?", app.uiFont, proc(res: DialogResult) =
-              if res == drOk:
-                try:
-                  removeDir(path)
-                  for i in countdown(app.buffers.high, 0):
-                    if pathStartsWith(app.buffers[i].path, path):
-                      app.closeBuffer(i)
-                  app.fileExplorer.refresh()
-                except CatchableError as err:
-                  discard app.notificationManager.error("Failed to delete: " & err.msg)
-            )
-            dlg.centerOnScreen(app.width, app.height)
-            app.dialogManager.show(dlg)
-          buildExplorerContextMenu(app.contextMenu, node, app.fileExplorer.rootPath, app.width, app.height, app.uiFont, callbacks)
-          app.contextMenu.showAt(e.x, e.y, app.width, app.height)
-          discard app.gi.consume()
-        elif app.sidebarVisible and app.showGitPanel and sidebarBounds.contains(point(e.x, e.y)):
-          let (filePath, isStaged) = app.gitPanel.fileAt(e.x, e.y, sidebarBounds)
-          if filePath.len > 0:
-            app.contextMenu.clear()
-            let fullPath = app.gitPanel.currentPath / filePath
-            app.contextMenu.addItem("open", "Open File", proc() =
-              if fileExists(fullPath): discard app.openBuffer(fullPath))
-            app.contextMenu.addSeparator()
-            if isStaged:
-              app.contextMenu.addItem("unstage", "Unstage", proc() =
-                discard app.gitPanel.unstageFile(filePath))
-            else:
-              app.contextMenu.addItem("stage", "Stage", proc() =
-                discard app.gitPanel.stageFile(filePath))
-            app.contextMenu.addItem("discard", "Discard Changes", proc() =
-              discard app.gitPanel.discardChanges(filePath))
-            app.contextMenu.addSeparator()
-            app.contextMenu.addItem("ignore", "Add to .gitignore", proc() =
-              discard app.gitPanel.addToGitignore(filePath))
-            app.contextMenu.showAt(e.x, e.y)
-            discard app.gi.consume()
-        elif app.aiPanelVisible and layout.rightPanel.contains(point(e.x, e.y)):
-          let messagesY = layout.rightPanel.y + 32  # HeaderHeight
-          let inputY = layout.rightPanel.y + layout.rightPanel.h - 72  # InputHeight
-          if e.y >= messagesY and e.y < inputY:
-            app.contextMenu.clear()
-            let clickedIdx = app.aiPanel.messageIndexAt(e.y, app.uiFont, layout.rightPanel)
-            if clickedIdx >= 0:
-              app.contextMenu.addItem("copy", "Copy Message", proc() =
-                discard app.aiPanel.copyMessageAt(clickedIdx))
-            app.contextMenu.addItem("copyLast", "Copy Last Message", proc() =
-              discard app.aiPanel.copyLastAssistantMessage())
-            app.contextMenu.addSeparator()
-            app.contextMenu.addItem("clear", "Clear Conversation", proc() =
-              app.aiPanel.clearChat()
-              if app.aiPanel.onNewSession != nil:
-                app.aiPanel.onNewSession())
-            app.contextMenu.showAt(e.x, e.y)
-            discard app.gi.consume()
-        elif app.currentBuffer >= 0 and app.paneEditorBounds(editorLayout, app.activePaneId).contains(point(e.x, e.y)):
-          app.contextMenu.clear()
-          let hasSelection = app.buffers[app.currentBuffer].ed.getSelectedText().len > 0
-          if hasSelection:
-            app.contextMenu.addItem("cut", "Cut", proc() =
-              app.commands.exec("edit.cut"))
-            app.contextMenu.addItem("copy", "Copy", proc() =
-              app.commands.exec("edit.copy"))
-          app.contextMenu.addItem("paste", "Paste", proc() =
-            app.commands.exec("edit.paste"))
-          if hasSelection or getClipboardText().len > 0:
-            app.contextMenu.showAt(e.x, e.y)
-          discard app.gi.consume()
-
-    if e.kind == MouseMoveEvent:
-      if app.draggingSplit != nil:
-        app.resizeDraggedSplit(editorLayout, e.x, e.y)
-      if app.sidebarDragging:
-        let delta = e.x - app.sidebarDragStartX
-        app.sidebarWidth = clamp(app.sidebarWidth + delta, 120, app.width - 200)
-        app.sidebarDragStartX = e.x
-      if app.aiPanelDragging:
-        let delta = app.aiPanelDragStartX - e.x
-        const minEditorWidth = 400
-        let maxPanelWidth = max(200, app.width - minEditorWidth)
-        app.aiPanelWidth = clamp(app.aiPanelWidth + delta, 200, maxPanelWidth)
-        app.aiPanelDragStartX = e.x
-      if app.terminalDragging:
-        let delta = app.terminalDragStartY - e.y
-        app.terminalHeight = clamp(app.terminalDragStartHeight + delta, TerminalMinHeight, TerminalMaxHeight)
-      if not editorBounds.contains(point(e.x, e.y)):
-        if app.lspThread != nil: app.lspThread.cancelHover()
-        app.clearHoverState()
-      if app.tooltip.visible and (abs(e.x - app.hoverMouseX) > 10 or abs(e.y - app.hoverMouseY) > 10):
-        app.tooltip.hideTooltip()
-        if app.lspThread != nil: app.lspThread.cancelHover()
-        app.clearHoverState(clearPending = false)
-      # Status bar hover tracking for line-ending/encoding sections.
-      app.statusBar.hoverRightIndex = rightSectionIndexAt(app, statusBounds, e.x, e.y)
-      # Show a tooltip when hovering the LSP status section.
-      if app.statusBar.lspIndex >= 0 and app.statusBar.hoverRightIndex == app.statusBar.lspIndex:
-        let text = app.lspStatusTooltip()
-        app.tooltip.showTooltip(text, app.mouseX, app.mouseY)
-      elif app.tooltip.visible and app.statusBar.hoverRightIndex != app.statusBar.lspIndex:
-        # Hide tooltip when leaving the LSP section (but leave editor hover tooltips alone
-        # unless the mouse is clearly over the status bar).
-        let statusHovered = rightSectionIndexAt(app, statusBounds, app.mouseX, app.mouseY) >= 0
-        if statusHovered:
-          app.tooltip.hideTooltip()
-
-    if e.kind == MouseUpEvent:
-      app.sidebarDragging = false
-      app.aiPanelDragging = false
-      app.terminalDragging = false
-      app.draggingSplit = nil
-
-    # Centralized cursor reconciliation keeps cursor state correct even when
-    # UI changes via keyboard (without a mouse-move event).
-    var desiredCursor = curDefault
-    if app.draggingSplit != nil:
-      desiredCursor = if app.draggingSplit.orientation == soHorizontal: curSizeWE else: curSizeNS
-    elif app.sidebarDragging or app.aiPanelDragging:
-      desiredCursor = curSizeWE
-    elif app.terminalDragging:
-      desiredCursor = curSizeNS
-    elif app.rootNode != nil:
-      desiredCursor = resolveCursor(app.rootNode, app.mouseX, app.mouseY)
-    if desiredCursor != app.lastCursor:
-      app.lastCursor = desiredCursor
-      setCursor(desiredCursor)
+    if app.dispatchInputEvent(e, layout, editorLayout):
+      running = false
 
     # Drawing
 
@@ -1684,7 +1255,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         discard
 
     for paneEntry in editorLayout.panes:
-      app.renderEditorPane(paneEntry, editorLayout, e, app.gi.isConsumed)
+      app.renderEditorPane(paneEntry, editorLayout)
+    app.finishEditorInput(editorLayout)
 
     if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
       let cb = app.buffers[app.currentBuffer]
@@ -1769,49 +1341,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         app.debugPanel.render(termContentBounds, app.font, app.uiFont)
       else:
         # Terminal content
-        var termEvent = e
-        if app.gi.isConsumed:
-          termEvent = default Event
-        elif e.kind == MouseDownEvent or e.kind == MouseMoveEvent or e.kind == MouseUpEvent:
-          if e.y >= termHeaderBounds.y and e.y < termHeaderBounds.y + termHeaderBounds.h:
-            termEvent = default Event
-        let termHovered = e.kind == MouseWheelEvent and termContentBounds.contains(point(e.x, e.y))
-        let termAct = app.term.draw(termEvent, termContentBounds, app.focus == afTerminal or termHovered)
-        case termAct.kind
-        of openFile:
-          if fileExists(termAct.file):
-            discard app.openBuffer(termAct.file)
-        of saveFile:
-          discard app.saveCurrentBuffer()
-        of ctrlClick:
-          # Open a path:line from terminal output if the clicked text is one.
-          let b = app.term.ed
-          var line = ""
-          if termAct.pos >= 0 and termAct.pos < b.len:
-            var a = termAct.pos
-            while a > 0 and b[a-1] notin {' ', '\L', '\t'}: dec a
-            var z = termAct.pos
-            while z < b.len and b[z] notin {' ', '\L', '\t'}: inc z
-            for k in a ..< z: line.add b[k]
-          if line.len > 0:
-            let parts = line.split(':')
-            var path = parts[0]
-            if not path.isAbsolute:
-              path = app.term.cwd / path
-            if fileExists(path):
-              let idx = app.openBuffer(path)
-              if idx >= 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-                var ln = 1
-                var col = 0
-                if parts.len >= 2:
-                  try: ln = parseInt(parts[1])
-                  except ValueError: discard
-                if parts.len >= 3:
-                  try: col = parseInt(parts[2]) - 1
-                  except ValueError: discard
-                app.buffers[app.currentBuffer].ed.gotoLine(ln, max(col, 0))
-        else:
-          discard
+        app.term.render(termContentBounds, app.focus == afTerminal)
+        app.finishTerminalInput(layout)
     # Welcome screen (behind overlays)
     if app.screen == asWelcome:
       app.welcomeScreen.render(app.width, app.height, app.uiFont)

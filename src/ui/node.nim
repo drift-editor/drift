@@ -1,7 +1,7 @@
-## Lightweight node tree for event routing in uirelays
-## Render stays immediate-mode; only input routes through the tree.
+## Lightweight node tree for event routing in uirelays.
+## Rendering stays immediate-mode; input routing and hit testing use this tree.
 
-import std/[strutils, algorithm]
+import std/strutils
 import uirelays
 import uirelays/input
 
@@ -12,6 +12,43 @@ type
     mkWheel
     mkUp
 
+  NodeRole* = enum
+    nrGeneric
+    nrEditor
+    nrTabBar
+    nrSplitter
+    nrResizeHandle
+    nrPanel
+    nrStatusBar
+    nrOverlay
+    nrWelcome
+
+  HitKind* = enum
+    hkEmpty
+    hkEditorText
+    hkEditorGutter
+    hkEditorLineNumber
+    hkEditorSelectionHandle
+    hkEditorEmpty
+    hkEditorScrollbar
+    hkEditorControl
+    hkControl
+    hkTab
+    hkSplitter
+    hkResizeHandle
+    hkPanelBackground
+    hkOverlayBackground
+    hkStatusSection
+    hkWelcome
+
+  HitTarget* = object
+    kind*: HitKind
+    nodeId*: string
+    bounds*: Rect
+    paneId*: int
+    cursor*: CursorKind
+    interactive*: bool
+
   Node* = ref object
     id*: string
     bounds*: Rect
@@ -20,44 +57,36 @@ type
     focus*: bool
     children*: seq[Node]
     parent*: Node
-    hasCursor*: bool
-    cursor*: CursorKind
-    cursorResolver*: proc(n: Node, x, y: int): CursorKind
+    role*: NodeRole
+    paneId*: int
+    hitKind*: HitKind
     onMouseDown*: proc(n: Node, e: Event): bool
     onMouseMove*: proc(n: Node, e: Event): bool
     onMouseUp*: proc(n: Node, e: Event): bool
     onMouseWheel*: proc(n: Node, e: Event): bool
-    onKeyDown*: proc(n: Node, e: Event): bool
+
+  HitResult* = object
+    valid*: bool
+    point*: Point
+    target*: HitTarget
+    node*: Node
 
 proc newNode*(id: string): Node =
-  Node(id: id, visible: true, zIndex: 0, focus: false, hasCursor: false, cursor: curDefault)
-
-proc setCursorStyle*(node: Node, cursor: CursorKind) =
-  node.hasCursor = true
-  node.cursor = cursor
-  node.cursorResolver = nil
-
-proc setCursorResolver*(node: Node, resolver: proc(n: Node, x, y: int): CursorKind) =
-  node.hasCursor = true
-  node.cursorResolver = resolver
+  Node(id: id, visible: true, zIndex: 0, focus: false, role: nrGeneric,
+       paneId: -1, hitKind: hkEmpty)
 
 proc addChild*(parent, child: Node) =
   if parent == nil or child == nil: return
   child.parent = parent
   parent.children.add(child)
 
-proc hitTest*(root: Node, x, y: int): Node =
+proc findNodeById*(root: Node; id: string): Node =
   if root == nil: return nil
-  if not root.visible or not root.bounds.contains(point(x, y)):
-    return nil
-  # Front-to-back within children: sort by descending zIndex for hit-test
-  var sorted = root.children
-  sorted.sort(proc(a, b: Node): int = cmp(b.zIndex, a.zIndex))
-  for child in sorted:
-    let hit = hitTest(child, x, y)
-    if hit != nil:
-      return hit
-  return root
+  if root.id == id: return root
+  for child in root.children:
+    let found = findNodeById(child, id)
+    if found != nil: return found
+  nil
 
 proc bubbleMouse*(target: Node, e: Event, kind: MouseEventKind): bool =
   if target == nil:
@@ -82,18 +111,6 @@ proc bubbleMouse*(target: Node, e: Event, kind: MouseEventKind): bool =
     if consumed:
       return true
   false
-
-proc findFocused*(root: Node): Node =
-  if root == nil: return nil
-  if not root.visible:
-    return nil
-  if root.focus:
-    return root
-  for child in root.children:
-    let f = findFocused(child)
-    if f != nil:
-      return f
-  nil
 
 proc dump*(root: Node, indent: int = 0) =
   if root == nil: return

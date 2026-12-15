@@ -1192,18 +1192,22 @@ proc createTerminal*(font: Font; theme = defaultTheme()): Terminal =
   result.insertPrompt()
 
 # ---------------------------------------------------------------------------
-# Drawing (immediate-mode: input + render)
+# Input and rendering (separate phases; draw remains a compatibility wrapper)
 # ---------------------------------------------------------------------------
 
-proc draw*(t: var Terminal; e: Event; area: Rect; focused: bool): TermAction =
-  ## Per-frame entry point. When focused, processes input and shows cursor.
-  ## When not focused, just paints. Always polls for process output.
-  result = TermAction(kind: noAction)
-  # What a program starting here will be told it has to draw on. Read every
-  # frame because the panel is resized by dragging, and nothing else says so.
+proc updateViewport(t: var Terminal; area: Rect) =
   let ch = t.ed.charSize
   t.cols = max(20, area.w div ch.w)
   t.rows = max(4, area.h div ch.h)
+
+proc handleInput*(t: var Terminal; e: Event; area: Rect;
+                  focused: bool): TermAction =
+  ## Process terminal input without painting. Mouse/key events not claimed by
+  ## the terminal shell are delegated to the embedded SynEdit widget.
+  result = TermAction(kind: noAction)
+  if e.kind == NoEvent:
+    return
+  t.updateViewport(area)
   discard t.update()
 
   if focused:
@@ -1228,7 +1232,6 @@ proc draw*(t: var Terminal; e: Event; area: Rect; focused: bool): TermAction =
           if sug.len > 0:
             t.emptyCmd()
             t.ed.insertText(sug)
-          t.ed.render(area, showCursor = true)
           return
       of KeyDown:
         if not ctrl and not shift and t.ed.cursor.int > t.ed.readOnly:
@@ -1237,17 +1240,14 @@ proc draw*(t: var Terminal; e: Event; area: Rect; focused: bool): TermAction =
           if sug.len > 0:
             t.emptyCmd()
             t.ed.insertText(sug)
-          t.ed.render(area, showCursor = true)
           return
       of KeyTab:
         t.ed.revealCaret()
         t.tabPressed()
-        t.ed.render(area, showCursor = true)
         return
       of KeyEnter:
         t.caretToEnd()
         result = t.enterPressed()
-        t.ed.render(area, showCursor = true)
         return
       of KeyC:
         # A selection is what Ctrl+C is for everywhere else, so it is a copy
@@ -1255,21 +1255,47 @@ proc draw*(t: var Terminal; e: Event; area: Rect; focused: bool): TermAction =
         # it mean the other thing and stop the program.
         if ctrl and t.processRunning and not t.ed.hasSelection:
           t.sendBreak()
-          t.ed.render(area, showCursor = true)
           return
         if ctrl and t.searching and not t.ed.hasSelection:
           t.stopSearch = true
-          t.ed.render(area, showCursor = true)
           return
       of KeyV:
         # Pasted text is typed text: it goes where typing goes.
         if ctrl: t.caretToEnd()
       else: discard
 
-  let edAct = t.ed.draw(e, area, focused)
+  let edAct = t.ed.handleInput(e, area, focused)
   case edAct.kind
   of ctrlHover:
     result = TermAction(kind: ctrlHover, pos: edAct.pos)
   of ctrlClick:
     result = TermAction(kind: ctrlClick, pos: edAct.pos)
   of noAction, closeLine, phantomClick: discard
+
+proc render*(t: var Terminal; area: Rect; focused: bool) =
+  ## Paint the terminal for the current frame.
+  t.updateViewport(area)
+  discard t.update()
+  t.ed.render(area, showCursor = focused)
+
+proc postRenderAction*(t: var Terminal; e: Event; area: Rect;
+                       immediate = TermAction(kind: noAction)): TermAction =
+  if immediate.kind != noAction:
+    return immediate
+  result = TermAction(kind: noAction)
+  let edAct = t.ed.postRenderAction(e, area)
+  case edAct.kind
+  of ctrlHover:
+    result = TermAction(kind: ctrlHover, pos: edAct.pos)
+  of ctrlClick:
+    result = TermAction(kind: ctrlClick, pos: edAct.pos)
+  of noAction, closeLine, phantomClick: discard
+
+proc cancelPointerInteraction*(t: var Terminal) =
+  t.ed.cancelPointerInteraction()
+
+proc draw*(t: var Terminal; e: Event; area: Rect; focused: bool): TermAction =
+  ## Compatibility entry point for standalone terminal tests.
+  let immediate = t.handleInput(e, area, focused)
+  t.render(area, focused)
+  result = t.postRenderAction(e, area, immediate)

@@ -268,11 +268,3 @@ proc activatePaneAt(app: App; layout: EditorLayout; x, y: int): bool =
       app.focusPane(entry.paneId)
       return true
   false
-
-proc resizeDraggedSplit(app: App; layout: EditorLayout; x, y: int) =
-  if app.draggingSplit == nil:
-    return
-  for entry in layout.splits:
-    if entry.node == app.draggingSplit:
-      entry.resizeSplit(x, y)
-      return
