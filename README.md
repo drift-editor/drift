@@ -110,6 +110,21 @@ nim c -d:release -o:drift src/drift.nim
 
 # Custom window size
 ./drift -w 1600 -h 900
+
+# Open a workspace root and file, with the AI chat and bottom panel visible
+./drift --folder . --ai --bottom-panel problems --line 80 src/app/app.nim
+
+# Available startup panels:
+#   --ai / --ai-panel               show AI chat
+#   --sidebar explorer|search|git|debug|none
+#   --bottom-panel problems|terminal|debug|none
+#   --folder DIR (or --root DIR)    workspace root for the file tree
+#   --line N / --col N              initial editor position
+#   --theme NAME                    override theme for this run
+
+# Automated capture on macOS: render, save a window screenshot, then exit
+./drift --folder . --ai --bottom-panel problems --line 80 \
+  --screenshot Screenshot.png --screenshot-delay 2000 src/app/app.nim
 ```
 
 ## Keyboard Shortcuts

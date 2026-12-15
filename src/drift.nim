@@ -1,72 +1,80 @@
 ## Drift Editor - Entry Point
 
-import std/[os, strutils]
+import std/os
 import app/app
 import core/config
+import core/cli
+
+proc printUsage() =
+  echo "Drift Editor"
+  echo "Usage: drift [options] [file|dir]"
+  echo ""
+  echo "Options:"
+  echo "  -w, --width <px>         Window width (default: 1200)"
+  echo "  -h, --height <px>        Window height (default: 800)"
+  echo "  -t, --title <title>      Window title"
+  echo "  --folder, --root <dir>   Workspace folder to show in the sidebar"
+  echo "  --ai, --ai-panel         Open the AI chat panel at startup"
+  echo "  --sidebar <panel>        Sidebar: explorer, search, git, debug, none"
+  echo "  --bottom-panel <panel>   Bottom panel: problems, terminal, debug, none"
+  echo "  --line <n>               Jump to 1-based line after opening a file"
+  echo "  --col <n>                Jump to 1-based column (with --line)"
+  echo "  --theme <name>           Override theme for this run"
+  echo "  --screenshot <path>      Save a PNG of the window after startup and exit"
+  echo "  --screenshot-delay <ms>  Wait before --screenshot capture (default: 1000)"
+  echo "  -?, --help               Show this help"
 
 proc main() =
   var config = loadConfig()
 
-  # Parse command line arguments
-  var positionalArg = ""
-  if paramCount() >= 1:
-    var i = 1
-    while i <= paramCount():
-      let arg = paramStr(i)
-      case arg
-      of "--width", "-w":
-        if i + 1 <= paramCount():
-          try:
-            config.windowWidth = parseInt(paramStr(i + 1))
-          except ValueError:
-            stderr.writeLine("Invalid width: " & paramStr(i + 1))
-          i += 1
-      of "--height", "-h":
-        if i + 1 <= paramCount():
-          try:
-            config.windowHeight = parseInt(paramStr(i + 1))
-          except ValueError:
-            stderr.writeLine("Invalid height: " & paramStr(i + 1))
-          i += 1
-      of "--title", "-t":
-        if i + 1 <= paramCount():
-          config.windowTitle = paramStr(i + 1)
-          i += 1
-      of "--help", "-?":
-        echo "Drift Editor"
-        echo "Usage: drift [options] [file|dir]"
-        echo ""
-        echo "Options:"
-        echo "  -w, --width   Window width (default: 1200)"
-        echo "  -h, --height  Window height (default: 800)"
-        echo "  -t, --title   Window title"
-        echo "  -?, --help    Show this help"
-        return
-      else:
-        if not arg.startsWith("-") and positionalArg.len == 0:
-          positionalArg = arg
-      i += 1
+  var args: seq[string] = @[]
+  for i in 1 .. paramCount():
+    args.add paramStr(i)
+  let options = parseCli(args, config)
+  for err in options.errors:
+    stderr.writeLine(err)
+  if options.showHelp:
+    printUsage()
+    return
 
   let app = createApp(config)
   app.init()
 
-  if positionalArg.len > 0:
-    let path = positionalArg.absolutePath()
+  var openedRoot = ""
+  if options.folder.len > 0:
+    let root = options.folder.absolutePath()
+    if dirExists(root):
+      app.openFolder(root)
+      app.addRecentFolder(root)
+      app.hideWelcome()
+      openedRoot = root
+    else:
+      stderr.writeLine("Path does not exist: " & root)
+
+  if options.positional.len > 0:
+    let path = options.positional.absolutePath()
     if fileExists(path):
       discard app.openFile(path)
-      let root = parentDir(path)
-      if root.len > 0:
-        app.openFolder(root)
-        app.addRecentFolder(root)
+      if openedRoot.len == 0:
+        let root = parentDir(path)
+        if root.len > 0:
+          app.openFolder(root)
+          app.addRecentFolder(root)
+          openedRoot = root
       app.hideWelcome()
+      app.setStartupPosition(options.line, max(options.col, 1))
     elif dirExists(path):
-      app.openFolder(path)
-      app.addRecentFolder(path)
+      if openedRoot.len == 0:
+        app.openFolder(path)
+        app.addRecentFolder(path)
+        openedRoot = path
       app.hideWelcome()
     else:
-      echo "Path does not exist: ", path
+      stderr.writeLine("Path does not exist: " & path)
 
-  app.run()
+  app.configureStartupView(options.showAiPanel, options.sidebarPanel,
+                           options.bottomPanel)
+  app.run(options.screenshotPath, options.screenshotDelayMs)
   app.cleanup()
 
 when isMainModule:

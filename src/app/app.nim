@@ -23,6 +23,7 @@ import ../utils/file_watcher
 import ../utils/file_search
 import ../utils/file
 import app_layout, app_cursors, event_router, app_tree, app_commands, app_palette, commands
+import macos_capture
 import ../ui/diff_view
 
 type
@@ -636,6 +637,53 @@ proc openFile*(app: App, path: string): bool =
   app.addRecentFile(path)
   return true
 
+proc configureStartupView*(app: App; showAi: bool;
+                           sidebarPanel, bottomPanel: string) =
+  ## Apply command-line startup panel choices after init and after opening the
+  ## workspace/file. Empty strings leave the normal defaults alone.
+  if showAi:
+    app.aiPanelVisible = true
+  if sidebarPanel.len > 0:
+    case sidebarPanel
+    of "none":
+      app.sidebarVisible = false
+    of "explorer":
+      app.sidebarVisible = true
+      app.showSearchPanel = false
+      app.showGitPanel = false
+      app.showDebugPanel = false
+    of "search":
+      app.sidebarVisible = true
+      app.showSearchPanel = true
+      app.showGitPanel = false
+      app.showDebugPanel = false
+    of "git":
+      app.sidebarVisible = true
+      app.showSearchPanel = false
+      app.showGitPanel = true
+      app.showDebugPanel = false
+    of "debug":
+      app.sidebarVisible = true
+      app.showSearchPanel = false
+      app.showGitPanel = false
+      app.showDebugPanel = true
+    else:
+      discard
+  if bottomPanel.len > 0:
+    if bottomPanel == "none":
+      app.showTerminal = false
+    else:
+      app.showTerminal = true
+      app.bottomPanelTab = bottomPanel
+
+proc setStartupPosition*(app: App; line, col: int) =
+  ## Move the current editor to a 1-based line/column after opening a file.
+  if line < 1 or app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let ed = addr app.buffers[app.currentBuffer].ed
+  ed[].gotoLine(line, max(col - 1, 0))
+  app.updateStatus()
+
 proc openFolder*(app: App, path: string) =
   if dirExists(path):
     app.fileExplorer.setRootPath(path)
@@ -753,7 +801,7 @@ proc stepWordIndex(app: App) =
       discard app.words.indexSlice(b.ed, app.buffers[i].wordIdx)
       break
 
-proc run*(app: App) =
+proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
   # Command system init (done here so template can see all app procs)
   initCommands(app)
 
@@ -771,6 +819,8 @@ proc run*(app: App) =
   asyncSpawn heartbeat()
 
   var lastFrameTime = getMonoTime()
+  let runStart = lastFrameTime
+  var screenshotTaken = false
   while running:
     poll()
     let now = getMonoTime()
@@ -1785,6 +1835,17 @@ proc run*(app: App) =
       app.tooltip.render(app.tooltipFont, app.width, app.height)
 
     refresh()
+
+    if screenshotPath.len > 0 and not screenshotTaken and
+       (getMonoTime() - runStart).inMilliSeconds.int >= screenshotDelayMs:
+      screenshotTaken = true
+      let bg = currentTheme.getColor(tcBackground)
+      let darkTitlebar = bg.r < 128 and bg.g < 128 and bg.b < 128
+      if captureWindowPng(screenshotPath, darkTitlebar):
+        stderr.writeLine("[app] screenshot saved: " & screenshotPath)
+      else:
+        stderr.writeLine("[app] screenshot failed: " & screenshotPath)
+      running = false
 
 proc cleanup*(app: App) =
   closeWatcher(app.fileWatcher)
