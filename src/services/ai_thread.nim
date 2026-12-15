@@ -1338,7 +1338,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
   # --- Initialize ---
   nextId = sendJsonRpc(p, nextId, "initialize", %*{
     "protocolVersion": 1,
-    "clientInfo": {"name": "drift", "version": "0.2.0"}
+    "clientInfo": {"name": "drift", "version": "0.2.1"}
   })
 
   var initDone = false
