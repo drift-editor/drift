@@ -20,6 +20,7 @@ import ../core/keybindings as kb
 import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, pane_tree]
 import ../utils/text
 import ../utils/file_watcher
+import ../utils/file_search
 import ../utils/file
 import app_layout, app_cursors, event_router, app_tree, app_commands, app_palette, commands
 import ../ui/diff_view
@@ -365,6 +366,29 @@ proc openFile*(app: App, path: string): bool
 proc openFolder*(app: App, path: string)
 proc newFile*(app: App)
 
+proc workspaceRoot(app: App): string =
+  if app.fileExplorer.rootPath.len > 0:
+    return app.fileExplorer.rootPath
+  getCurrentDir()
+
+proc resolveOpenPath*(app: App; arg: string): tuple[path: string, truncated: bool] =
+  ## Resolve a user-typed path/name for open-by-name. Absolute or existing
+  ## relative paths win; otherwise use the bounded project file resolver.
+  if arg.len == 0:
+    return ("", false)
+  let root = app.workspaceRoot()
+  var base = root
+  if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
+     app.buffers[app.currentBuffer].path.len > 0:
+    base = app.buffers[app.currentBuffer].path.parentDir
+  var prefer: seq[string] = @[]
+  if root.len > 0: prefer.add root
+  for b in app.buffers:
+    if b.path.len > 0:
+      let d = b.path.parentDir
+      if d.len > 0 and d notin prefer: prefer.add d
+  result.path = findFileSmart(prefer, base, arg, result.truncated)
+
 proc init*(app: App) =
   let layout = createWindow(app.config.windowWidth, app.config.windowHeight)
   app.width = layout.width
@@ -620,6 +644,7 @@ proc buildQuickOpenFiles(app: App): seq[FileItem] =
   var items: seq[FileItem] = @[]
   proc addItem(path: string) =
     if path.len == 0: return
+    let path = normalizedPath(path)
     for s in seen:
       if s == path: return
     seen.add(path)
@@ -629,18 +654,24 @@ proc buildQuickOpenFiles(app: App): seq[FileItem] =
   for b in app.buffers:
     addItem(b.path)
 
-  # 2. Recent files (skip folders 锟?quick open is for files only)
+  # 2. Recent files (skip folders - quick open is for files only)
   for f in app.recentFiles:
     if not f.isFolder:
       addItem(f.path)
 
-  # 3. Git repo files (if in a git repo)
-  let cwd = getCurrentDir()
-  let gitLs = execCmdEx("git ls-files", workingDir = cwd)
+  # 3. Workspace files: fast git listing, or bounded project walk if not a repo.
+  let root = app.workspaceRoot()
+  var listed = false
+  let gitLs = execCmdEx("git ls-files", workingDir = root)
   if gitLs.exitCode == 0:
     for line in splitLines(gitLs.output):
-      if line.len > 0:
-        addItem(cwd / line)
+      if line.len > 0 and not line.isIgnoredRelPath:
+        addItem(root / line)
+        listed = true
+  if not listed:
+    var truncated = false
+    for path in walkProjectFiles(root, truncated):
+      addItem(path)
 
   return items
 

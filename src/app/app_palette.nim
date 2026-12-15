@@ -19,13 +19,15 @@ template registerPaletteCommands*(app: untyped): untyped =
     proc(arg: string) =
       if arg.len == 0:
         return
-      let root = if app.fileExplorer.rootPath.len > 0: app.fileExplorer.rootPath else: getCurrentDir()
-      let path = if arg.isAbsolute: arg else: root / arg
-      if fileExists(path):
-        discard app.openBuffer(path)
-        app.addRecentFile(path)
+      let resolved = app.resolveOpenPath(arg)
+      if resolved.path.len > 0 and fileExists(resolved.path):
+        discard app.openBuffer(resolved.path)
+        app.addRecentFile(resolved.path)
+      elif resolved.path.len > 0 and dirExists(resolved.path):
+        app.openFolder(resolved.path)
       else:
-        discard app.notificationManager.error("File not found: " & path))
+        let suffix = if resolved.truncated: " (search truncated)" else: ""
+        discard app.notificationManager.error("File not found: " & arg & suffix))
   app.commandPalette.registerCommand("file.save", "Save", "Save current file", ccFile, "Ctrl+S",
     proc() = discard app.saveCurrentBuffer())
   app.commandPalette.registerCommand("file.saveAs", "Save As...", "Save with a new name", ccFile, "Ctrl+Shift+S",
