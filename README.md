@@ -2,8 +2,6 @@
 
 > **⚠️ Under active development.** Expect breaking changes and incomplete features.
 >
-> Drift is built on a fork of uirelays: [`bung87/uirelays#tmp2`](https://github.com/bung87/uirelays/tree/tmp2).
->
 > This project synthesizes ideas and code from **three previous editor explorations**, developed through collaborative vibe coding.
 
 A lightweight IDE/text editor written in Nim, built on [uirelays](https://github.com/nim-lang/uirelays).
