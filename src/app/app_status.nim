@@ -1,27 +1,17 @@
 ## Status-bar rendering, LSP/DAP status strings, clickable section bounds.
 
 proc lspStatusString(app: App): string =
-  if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
+  if app.lspServer.len > 0:
     return "LSP: " & app.lspServer
-  elif app.lspStarting:
+  if app.lspStarting:
     return "LSP: starting..."
-  else:
-    return "LSP: off"
+  return "LSP: off"
 
-
-proc lspStatusTooltip(app: App): string =
-  ## Detailed tooltip shown when hovering the status-bar LSP section.
-  let state = if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
-    "ready"
-  elif app.lspStarting:
-    "starting"
-  elif app.lspThread != nil:
-    "error"
-  else:
-    "off"
-  result = "Server: " & app.lspServer & "\nLanguage: " & app.lspLanguage & "\nState: " & state
-  if app.lspErrorMsg.len > 0:
-    result.add("\nError: " & app.lspErrorMsg)
+proc lspStatusColor(app: App): screen.Color =
+  ## Green when the server is ready, yellow while starting/off/error.
+  if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
+    return currentTheme.getColor(tcSuccess)
+  currentTheme.getColor(tcWarning)
 
 
 proc dapStatusString(app: App): string =
@@ -47,6 +37,7 @@ proc updateStatus(app: App) =
   let branchLabel = if branch.len > 0:
     branch & (if app.gitPanel.isDirty: " *" else: "")
   else: ""
+  app.statusBar.lspStatusColor = app.lspStatusColor()
 
   if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
     leftSections = if branchLabel.len > 0:
@@ -155,12 +146,8 @@ proc rightSectionIndexAt(app: App, statusBounds: coords.Rect, px, py: int): int 
   let font = app.statusFont
   var rightWidth = 0
   var sectionWidths: seq[int]
-  for i, text in app.statusBar.rightSections:
-    let ext = font.measureText(text)
-    var sectionW = ext.w + SectionPadding * 2
-    let icon = if i < app.statusBar.rightIcons.len: app.statusBar.rightIcons[i] else: iiNone
-    if icon != iiNone:
-      sectionW += 16 + 4
+  for i in 0 ..< app.statusBar.rightSections.len:
+    let sectionW = app.statusBar.rightSectionWidth(font, i)
     sectionWidths.add(sectionW)
     rightWidth += sectionW
   var x = statusBounds.x + statusBounds.w - rightWidth + SectionPadding
@@ -177,20 +164,11 @@ proc sectionBoundsAtIndex(app: App, statusBounds: coords.Rect, idx: int): coords
     return rect(0, 0, 0, 0)
   let font = app.statusFont
   var rightWidth = 0
-  for i, text in app.statusBar.rightSections:
-    let ext = font.measureText(text)
-    var sectionW = ext.w + SectionPadding * 2
-    let icon = if i < app.statusBar.rightIcons.len: app.statusBar.rightIcons[i] else: iiNone
-    if icon != iiNone:
-      sectionW += 16 + 4
-    rightWidth += sectionW
+  for i in 0 ..< app.statusBar.rightSections.len:
+    rightWidth += app.statusBar.rightSectionWidth(font, i)
   var x = statusBounds.x + statusBounds.w - rightWidth + SectionPadding
-  for i, text in app.statusBar.rightSections:
-    let ext = font.measureText(text)
-    var w = ext.w + SectionPadding * 2
-    let icon = if i < app.statusBar.rightIcons.len: app.statusBar.rightIcons[i] else: iiNone
-    if icon != iiNone:
-      w += 16 + 4
+  for i in 0 ..< app.statusBar.rightSections.len:
+    let w = app.statusBar.rightSectionWidth(font, i)
     if i == idx:
       return rect(x, statusBounds.y, w, statusBounds.h)
     x += w

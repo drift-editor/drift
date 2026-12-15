@@ -147,4 +147,21 @@ discard app.dispatchInputEvent(Event(kind: KeyDownEvent, key: KeyEsc, mods: {}),
                                layout, editorLayout)
 check(not app.interaction.hasActive, "Escape cancels active interaction")
 
+# LSP status uses a colored dot instead of a hover tooltip.
+app.statusFont = app.font
+app.lspServer = "minlsp"
+app.statusBar.rightSections = @["LSP: minlsp", "DBG: off", "AI"]
+app.statusBar.rightIcons = newSeq[IconId](3)
+app.statusBar.rightColors = @[]
+app.statusBar.lspIndex = 0
+app.statusBar.lspStatusColor = uiscreen.Color(r: 80, g: 180, b: 100, a: 255)
+app.statusBar.render(app.statusFont, layout.status)
+check(app.lspStatusString() == "LSP: minlsp",
+      "LSP status text keeps the server name")
+let lspBounds = app.sectionBoundsAtIndex(layout.status, 0)
+app.rootNode = buildNodeTree(app, layout)
+discard app.dispatchInputEvent(Event(kind: MouseMoveEvent,
+  x: lspBounds.x + 4, y: lspBounds.y + 4), layout, editorLayout)
+check(not app.tooltip.visible, "hovering LSP status does not show a tooltip")
+
 echo "All app interaction tests passed!"

@@ -184,15 +184,8 @@ proc handleHoverEffects(app: App; e: Event; layout: AppLayout;
     app.clearHoverState(clearPending = false)
   let statusBounds = layout.status
   app.statusBar.hoverRightIndex = rightSectionIndexAt(app, statusBounds, e.x, e.y)
-  if app.statusBar.lspIndex >= 0 and
-     app.statusBar.hoverRightIndex == app.statusBar.lspIndex:
-    let text = app.lspStatusTooltip()
-    app.tooltip.showTooltip(text, app.mouseX, app.mouseY)
-  elif app.tooltip.visible and
-       app.statusBar.hoverRightIndex != app.statusBar.lspIndex:
-    let statusHovered = rightSectionIndexAt(app, statusBounds, app.mouseX, app.mouseY) >= 0
-    if statusHovered:
-      app.tooltip.hideTooltip()
+  if app.statusBar.hoverRightIndex >= 0 and app.tooltip.visible:
+    app.tooltip.hideTooltip()
 
 proc handleContextMenuAt*(app: App; layout: AppLayout;
                           editorLayout: EditorLayout; e: Event): bool =

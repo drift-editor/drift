@@ -1,12 +1,15 @@
 ## Status Bar Component
 ## Bottom status bar showing editor information with left/right alignment
 
+import std/math
 import uirelays/[coords, screen]
 import theme, icons
 
 const
   StatusBarHeight* = 26
   SectionPadding* = 16
+  StatusDotRadius* = 4
+  StatusDotGap* = 6
 
 type
   StatusBar* = ref object
@@ -16,6 +19,7 @@ type
     leftColors*: seq[Color]   ## parallel to leftSections; zero color = use default
     rightIcons*: seq[IconId]  ## parallel to rightSections
     rightColors*: seq[Color]  ## parallel to rightSections
+    lspStatusColor*: Color    ## filled status dot after the LSP section (alpha 0 = none)
     hoverRightIndex*: int     ## -1 = none
     activeRightIndex*: int    ## -1 = none
     lspIndex*: int            ## -1 = not present
@@ -27,8 +31,27 @@ type
 
 proc newStatusBar*(): StatusBar =
   StatusBar(leftSections: @[], rightSections: @[], leftIcons: @[], leftColors: @[],
+            rightIcons: @[], rightColors: @[],
+            lspStatusColor: color(0, 0, 0, 0),
             hoverRightIndex: -1, activeRightIndex: -1, lspIndex: -1, dapIndex: -1,
             aiIndex: -1, lineEndingIndex: -1, encodingIndex: -1)
+
+proc rightSectionWidth*(bar: StatusBar; font: Font; i: int): int =
+  ## Width of right section i, including its icon and (for the LSP section)
+  ## its status dot. Shared by rendering and click hit-testing.
+  if i < 0 or i >= bar.rightSections.len: return 0
+  let ext = font.measureText(bar.rightSections[i])
+  result = ext.w + SectionPadding * 2
+  let icon = if i < bar.rightIcons.len: bar.rightIcons[i] else: iiNone
+  if icon != iiNone:
+    result += 16 + 4
+  if i == bar.lspIndex and bar.lspStatusColor.a > 0:
+    result += StatusDotGap + StatusDotRadius * 2 + 1
+
+proc fillStatusDot(cx, cy, radius: int; color: Color) =
+  for dy in -radius .. radius:
+    let dx = int(sqrt(float(radius * radius - dy * dy)))
+    fillRect(rect(cx - dx, cy + dy, dx * 2 + 1, 1), color)
 
 proc render*(bar: StatusBar, font: Font, bounds: Rect) =
   fillRect(bounds, currentTheme.getColor(tcSurface))
@@ -58,12 +81,8 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
 
   var rightWidth = 0
   var sectionWidths: seq[int]
-  for i, text in bar.rightSections:
-    let ext = font.measureText(text)
-    var sectionW = ext.w + SectionPadding * 2
-    let icon = if i < bar.rightIcons.len: bar.rightIcons[i] else: iiNone
-    if icon != iiNone:
-      sectionW += 16 + 4
+  for i in 0 ..< bar.rightSections.len:
+    let sectionW = bar.rightSectionWidth(font, i)
     sectionWidths.add(sectionW)
     rightWidth += sectionW
 
@@ -97,7 +116,11 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
       bar.rightColors[i]
     else:
       textC
-    discard font.drawText(textX, textY, text, textColor, color(0, 0, 0, 0))
+    let textExt = font.drawText(textX, textY, text, textColor, color(0, 0, 0, 0))
+    if i == bar.lspIndex and bar.lspStatusColor.a > 0:
+      let dotCx = textX + textExt.w + StatusDotGap + StatusDotRadius
+      let dotCy = bounds.y + StatusBarHeight div 2
+      fillStatusDot(dotCx, dotCy, StatusDotRadius, bar.lspStatusColor)
     bar.rightSectionBounds[i] = rect(x, bounds.y, sectionW, bounds.h)
     x += sectionW
     if i < bar.rightSections.len - 1:
