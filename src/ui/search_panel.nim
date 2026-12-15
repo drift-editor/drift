@@ -7,6 +7,7 @@ import ../widgets/widgets
 import theme, icons
 import ../utils/search_engine
 import ../core/config
+import ../editor/buffer_search
 
 const
   HEADER_HEIGHT = 28
@@ -54,6 +55,7 @@ type
     # current file search state
     currentMatchIndex*: int = -1
     matches*: seq[FileMatch] = @[]
+    bufferSearch: BufferSearch
     # workspace search state
     workspaceMatches*: seq[WorkspaceMatch] = @[]
     workspaceGroups*: seq[WorkspaceFileGroup] = @[]
@@ -103,8 +105,6 @@ const ExcludedExts = [".exe", ".dll", ".so", ".dylib", ".png", ".jpg", ".jpeg",
 
 
 # Initialization
-
-proc isWordChar(c: char): bool = c in {'a'..'z', 'A'..'Z', '0'..'9', '_'}
 
 proc newSearchPanel*(font: Font; fm: FontMetrics): SearchPanel =
   result = SearchPanel(
@@ -238,6 +238,37 @@ proc buildWorkspaceGroups(panel: var SearchPanel) =
 
 # Search Logic
 
+proc searchOptions(panel: SearchPanel): SearchOptions =
+  if not panel.caseSensitive:
+    result.incl ignoreCase
+  if panel.wholeWord:
+    result.incl wordBoundary
+  if panel.useRegex:
+    result.incl useRegex
+
+proc syncBufferSearch(panel: var SearchPanel) =
+  panel.matches.setLen(0)
+  for h in panel.bufferSearch.hits:
+    panel.matches.add(FileMatch(a: h.a, b: h.b))
+  if panel.bufferSearch.hits.len > 0 and
+     panel.bufferSearch.active >= 0 and
+     panel.bufferSearch.active < panel.bufferSearch.hits.len:
+    panel.currentMatchIndex = panel.bufferSearch.active
+  else:
+    panel.currentMatchIndex = -1
+
+proc selectMatch(panel: var SearchPanel; idx: int) =
+  panel.currentMatchIndex = idx
+  if idx >= 0 and idx < panel.bufferSearch.hits.len:
+    panel.bufferSearch.active = idx
+
+proc invalidateStaleSearch(panel: var SearchPanel; ed: ptr SynEdit) =
+  if ed != nil and panel.bufferSearch.stale(ed[]):
+    panel.bufferSearch.clear()
+    panel.matches.setLen(0)
+    panel.currentMatchIndex = -1
+    ed[].clearMarkers()
+
 proc updateMarkers(panel: var SearchPanel; ed: ptr SynEdit) =
   if ed == nil:
     return
@@ -259,6 +290,7 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
     panel.lastCacheId = ed[].cacheId
   panel.errorText = ""
   panel.matches.setLen(0)
+  panel.bufferSearch.clear()
   panel.workspaceMatches.setLen(0)
   panel.workspaceGroups.setLen(0)
   panel.currentMatchIndex = -1
@@ -272,46 +304,19 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
 
   case panel.mode
   of smCurrentFile:
-    if ed != nil:
-      ed[].clearMarkers()
-    let text = if ed != nil: ed[].fullText() else: ""
-    if panel.useRegex:
-      try:
-        let pattern = re(panel.findText)
-        for m in text.findIter(pattern):
-          let a = m.matchBounds.a
-          let b = m.matchBounds.b - 1  # nre uses exclusive end; normalize to inclusive
-          if panel.wholeWord:
-            let before = if a > 0: text[a-1] else: '\0'
-            let after = if b + 1 < text.len: text[b+1] else: '\0'
-            if isWordChar(before) or isWordChar(after):
-              continue
-          panel.matches.add(FileMatch(a: a, b: b))
-      except RegexError:
-        panel.errorText = "Invalid regex"
-        return
-    else:
-      let searchText = if panel.caseSensitive: panel.findText else: panel.findText.toLowerAscii()
-      let searchTarget = if panel.caseSensitive: text else: text.toLowerAscii()
-      let patLen = searchText.len
-      var i = 0
-      while i <= searchTarget.len - patLen:
-        var j = 0
-        while j < patLen and searchTarget[i + j] == searchText[j]:
-          inc j
-        if j == patLen:
-          let endIdx = i + patLen - 1
-          if panel.wholeWord:
-            let before = if i > 0: searchTarget[i-1] else: '\0'
-            let after = if endIdx + 1 < searchTarget.len: searchTarget[endIdx+1] else: '\0'
-            if isWordChar(before) or isWordChar(after):
-              i += patLen
-              continue
-          panel.matches.add(FileMatch(a: i, b: endIdx))
-          i += patLen
-        else:
-          inc i
-    panel.currentMatchIndex = if panel.matches.len > 0: 0 else: -1
+    if ed == nil:
+      return
+    ed[].clearMarkers()
+    try:
+      panel.bufferSearch.run(ed[], panel.findText, panel.searchOptions(),
+                             panel.replaceText)
+    except RegexError:
+      panel.bufferSearch.clear()
+      panel.matches.setLen(0)
+      panel.currentMatchIndex = -1
+      panel.errorText = "Invalid regex"
+      return
+    panel.syncBufferSearch()
     panel.goToCurrentMatch(ed)
 
   of smWorkspace:
@@ -353,18 +358,32 @@ proc cycleSearchHistory*(panel: var SearchPanel; ed: ptr SynEdit; direction: int
 
 proc findNext*(panel: var SearchPanel; ed: ptr SynEdit) =
   if panel.mode != smCurrentFile: return
+  if ed == nil: return
+  panel.invalidateStaleSearch(ed)
   if panel.matches.len == 0:
     panel.findAll(ed)
     return
-  panel.currentMatchIndex = (panel.currentMatchIndex + 1) mod panel.matches.len
+  let n = panel.bufferSearch.hits.len
+  if n == 0:
+    panel.findAll(ed)
+    return
+  panel.bufferSearch.active = (max(panel.bufferSearch.active, 0) + 1) mod n
+  panel.syncBufferSearch()
   panel.goToCurrentMatch(ed)
 
 proc findPrevious*(panel: var SearchPanel; ed: ptr SynEdit) =
   if panel.mode != smCurrentFile: return
+  if ed == nil: return
+  panel.invalidateStaleSearch(ed)
   if panel.matches.len == 0:
     panel.findAll(ed)
     return
-  panel.currentMatchIndex = (panel.currentMatchIndex - 1 + panel.matches.len) mod panel.matches.len
+  let n = panel.bufferSearch.hits.len
+  if n == 0:
+    panel.findAll(ed)
+    return
+  panel.bufferSearch.active = (max(panel.bufferSearch.active, 0) - 1 + n) mod n
+  panel.syncBufferSearch()
   panel.goToCurrentMatch(ed)
 
 # Replace Logic (current file only)
@@ -372,36 +391,38 @@ proc findPrevious*(panel: var SearchPanel; ed: ptr SynEdit) =
 proc replaceAll*(panel: var SearchPanel; ed: ptr SynEdit): int =
   ## Replace all matches in the current file and return the number of replacements made.
   if panel.mode != smCurrentFile: return 0
-  if ed == nil or panel.matches.len == 0:
+  if ed == nil: return 0
+  panel.invalidateStaleSearch(ed)
+  if panel.matches.len == 0:
+    panel.findAll(ed)
+  if panel.bufferSearch.hits.len == 0:
     return 0
-  result = panel.matches.len
-  # Rebuild text from matches in reverse
-  var text = ed[].fullText()
-  for i in countdown(panel.matches.high, 0):
-    let m = panel.matches[i]
-    text = text[0 ..< m.a] & panel.replaceText & text[(m.b + 1) .. ^1]
-  ed[].setText(text)
-  ed[].markChanged()
-  panel.findAll(ed)
+  panel.bufferSearch.setReplacement(panel.replaceText)
+  result = 0
+  panel.bufferSearch.rewind(toLast = false)
+  while panel.bufferSearch.replaceActive(ed[]):
+    inc result
+  if result > 0:
+    ed[].markChanged()
+  panel.bufferSearch.clear()
+  panel.syncBufferSearch()
+  panel.updateMarkers(ed)
 
 proc replaceCurrent*(panel: var SearchPanel; ed: ptr SynEdit): bool =
   if panel.mode != smCurrentFile: return false
-  if ed == nil or panel.currentMatchIndex < 0 or panel.currentMatchIndex >= panel.matches.len:
+  if ed == nil: return false
+  panel.invalidateStaleSearch(ed)
+  if panel.matches.len == 0:
+    panel.findAll(ed)
+  if panel.bufferSearch.hits.len == 0:
     return false
-  let m = panel.matches[panel.currentMatchIndex]
-  var text = ed[].fullText()
-  text = text[0 ..< m.a] & panel.replaceText & text[(m.b + 1) .. ^1]
-  ed[].setText(text)
+  panel.bufferSearch.setReplacement(panel.replaceText)
+  if not panel.bufferSearch.replaceActive(ed[]):
+    return false
   ed[].markChanged()
-  let newPos = m.a + panel.replaceText.len
-  ed[].gotoPos(newPos)
-  panel.findAll(ed)
-  for i, match in panel.matches:
-    if match.a >= newPos:
-      panel.currentMatchIndex = i
-      panel.goToCurrentMatch(ed)
-      return true
-  false
+  panel.syncBufferSearch()
+  panel.goToCurrentMatch(ed)
+  true
 
 # Show / Hide
 
@@ -439,6 +460,7 @@ proc hide*(panel: var SearchPanel; ed: ptr SynEdit) =
   if ed != nil:
     ed[].clearMarkers()
   panel.matches.setLen(0)
+  panel.bufferSearch.clear()
   panel.workspaceMatches.setLen(0)
   panel.workspaceGroups.setLen(0)
   panel.currentMatchIndex = -1
@@ -853,7 +875,7 @@ proc handleMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rec
         let itemIdx = (relY - resultsY + panel.resultScroll) div RESULT_ITEM_HEIGHT
         if itemIdx >= 0 and itemIdx < panel.matches.len:
           if e.kind == MouseDownEvent:
-            panel.currentMatchIndex = itemIdx
+            panel.selectMatch(itemIdx)
             panel.goToCurrentMatch(ed)
           return true
     of smWorkspace:

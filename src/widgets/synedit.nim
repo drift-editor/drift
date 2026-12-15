@@ -196,6 +196,7 @@ proc changed*(s: SynEdit): bool {.inline.} = s.changed
 proc markChanged*(s: var SynEdit) = s.changed = true
 proc cursor*(s: SynEdit): int {.inline.} = s.cursor.int
 proc cacheId*(s: SynEdit): int {.inline.} = s.cacheId
+proc textVersion*(s: SynEdit): int {.inline.} = s.version
 
 # ---------------------------------------------------------------------------
 # Gap buffer access
@@ -1489,6 +1490,16 @@ proc insertText*(s: var SynEdit; text: string) =
   inc s.version
   s.removeSelectedText()
   s.insertNoSelect(text, singleUndoOp = true)
+  s.cursorMoved()
+
+proc replaceRange*(s: var SynEdit; a, b: int; text: string) =
+  ## Replace the inclusive range [a..b] with `text` as one undo step.
+  if a < 0 or b >= s.len or a > b: return
+  inc s.version
+  s.selected = (a, b)
+  s.removeSelectedText()
+  if text.len > 0:
+    s.insertNoSelect(text, singleUndoOp = true)
   s.cursorMoved()
 
 proc backspace*(s: var SynEdit; smartIndent: bool) =
