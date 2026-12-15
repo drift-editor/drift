@@ -3087,9 +3087,10 @@ type
     oldX, maxY, lineH, spaceWidth: int
     startedWith: int              ## where the line being drawn begins
     chars: array[CharBufSize, char]
+    bgs: array[CharBufSize, Color]
     toCursor: array[CharBufSize, int]
 
-proc drawSubtoken(db: var DrawBuf; ra, rb: int; fg, bg: Color;
+proc drawSubtoken(db: var DrawBuf; ra, rb: int; fg: Color;
                   ext: TextExtent) =
   ## `ext` is what `measureText` said about `db.chars[ra..rb]`. The caller has
   ## measured it already -- it had to, to know whether the run fits on the row
@@ -3156,7 +3157,36 @@ proc drawSubtoken(db: var DrawBuf; ra, rb: int; fg, bg: Color;
   let hl = db.s[].hotLink
   let isLink = hl.a >= 0 and db.toCursor[ra] <= hl.b and db.toCursor[rb] >= hl.a
   let fgColor = if isLink: db.s[].theme.cursorColor else: fg
-  discard drawText(db.font, d.x, d.y, db.tempStr, fgColor, bg, ext)
+  # Backgrounds can change in the middle of a syntax token -- a selection or a
+  # marker covering part of a string, say. Painting the pieces as separate text
+  # runs makes each one shape on its own, so their advances stop adding up to
+  # the advance of the whole token and the rest of the line shifts. Fill the
+  # background runs ourselves and draw the token as one run instead.
+  var uniform = true
+  let firstBg = db.bgs[ra]
+  for k in ra + 1 .. rb:
+    if db.bgs[k] != firstBg:
+      uniform = false
+      break
+  if uniform:
+    discard drawText(db.font, d.x, d.y, db.tempStr, fgColor, firstBg, ext)
+  else:
+    var prefix = ""
+    var startX = d.x
+    var k = ra
+    while k <= rb:
+      let spanBg = db.bgs[k]
+      var j = k
+      while j <= rb and db.bgs[j] == spanBg:
+        prefix.add db.chars[j]
+        inc j
+      let endX = d.x + textWidth(db.font, prefix)
+      if endX > startX:
+        fillRect(rect(startX, d.y, endX - startX, db.lineH), spanBg)
+      startX = endX
+      k = j
+    discard drawText(db.font, d.x, d.y, db.tempStr, fgColor,
+                     color(0, 0, 0, 0), ext)
   if isLink:
     let ulY = d.y + db.lineH - 1
     drawLine(d.x, ulY, d.x + ext.w, ulY, fgColor)
@@ -3240,13 +3270,13 @@ proc smartWrap(db: DrawBuf; ra, last: int; critical: bool): int =
   while result >= ra and (db.chars[result + 1].ord and 0xC0) == 0x80:
     dec result
 
-proc drawRun(db: var DrawBuf; a, b: int; fg, bg: Color) =
+proc drawRun(db: var DrawBuf; a, b: int; fg: Color) =
   ## Draw `db.chars[a..b]` at the current position, wrapping if it does not fit.
   if a > b: return
   let ext = db.runExtent(a, b)
   if db.dim.x + ext.w + db.spaceWidth <= db.dim.w:
     # The common case by far: it still fits.
-    drawSubtoken(db, a, b, fg, bg, ext)
+    drawSubtoken(db, a, b, fg, ext)
     db.dim.x += ext.w
     return
   var ra = a
@@ -3262,7 +3292,7 @@ proc drawRun(db: var DrawBuf; a, b: int; fg, bg: Color) =
     if wrapping: last = db.smartWrap(ra, last, critical)
     if last >= ra:
       let part = db.runExtent(ra, last)
-      drawSubtoken(db, ra, last, fg, bg, part)
+      drawSubtoken(db, ra, last, fg, part)
       db.dim.x += part.w
       ra = last + 1
       critical = false
@@ -3271,7 +3301,8 @@ proc drawRun(db: var DrawBuf; a, b: int; fg, bg: Color) =
       # word or no word, or the two of them would trade the run forever.
       critical = true
     if not wrapping: break
-    db.dim.x += drawText(db.font, db.dim.x, db.dim.y, Ellipsis, fg, bg).w
+    let rowBg = db.bgs[clamp(last, a, b)]
+    db.dim.x += drawText(db.font, db.dim.x, db.dim.y, Ellipsis, fg, rowBg).w
     db.dim.x = db.oldX
     db.dim.y += db.lineH
     if db.dim.y + db.lineH > db.maxY: break
@@ -3282,7 +3313,8 @@ proc drawRun(db: var DrawBuf; a, b: int; fg, bg: Color) =
       fillRect(rect(db.s[].activeBand.x, db.dim.y, db.s[].activeBand.w,
                     db.lineH), db.s[].activeRowColor)
     db.dim.x += min(db.indentWidth, (db.dim.w - db.oldX) div 2)
-    db.dim.x += drawText(db.font, db.dim.x, db.dim.y, Ellipsis, fg, bg).w
+    db.dim.x += drawText(db.font, db.dim.x, db.dim.y, Ellipsis, fg,
+                         db.bgs[clamp(ra, a, b)]).w
 
 proc drawColorChip(db: var DrawBuf; c: Color): int =
   ## Draw the chip at the current position, return the width it occupies.
@@ -3297,7 +3329,7 @@ proc drawColorChip(db: var DrawBuf; c: Color): int =
   drawLine(x, y + chipSize, x + chipSize, y + chipSize, color(30, 30, 30))
   result = chipSize + 4
 
-proc drawToken(db: var DrawBuf; tc: TokenClass; fg, bg: Color) =
+proc drawToken(db: var DrawBuf; tc: TokenClass; fg: Color) =
   if db.dim.y + db.lineH > db.maxY: return
   # The face the theme asks for, for this token class only: `styledFont` opens
   # it the first time it is needed and hands back the same handle afterwards,
@@ -3305,7 +3337,7 @@ proc drawToken(db: var DrawBuf; tc: TokenClass; fg, bg: Color) =
   # gives the upright font back, and the token is simply drawn plain.
   db.font = styledFont(db.s[].font, db.s[].theme.style[tc])
   if rfColorLiterals notin db.s[].flags:
-    db.drawRun(0, db.charsLen - 1, fg, bg)
+    db.drawRun(0, db.charsLen - 1, fg)
     return
   # A color chip is drawn right behind its literal, so the token is split into
   # runs at every literal and the rest of the text is shifted to the right.
@@ -3323,17 +3355,16 @@ proc drawToken(db: var DrawBuf; tc: TokenClass; fg, bg: Color) =
       # keep the closing quote of `"#RRGGBB"` with the literal
       if last + 1 < db.charsLen and db.chars[last + 1] in {'"', '\''}:
         inc last
-      db.drawRun(runStart, last, fg, bg)
+      db.drawRun(runStart, last, fg)
       db.dim.x += db.drawColorChip(chipColor)
       runStart = last + 1
       idx = last + 1
     else:
       inc idx
-  db.drawRun(runStart, db.charsLen - 1, fg, bg)
+  db.drawRun(runStart, db.charsLen - 1, fg)
 
 proc drawTextLine(s: var SynEdit; i: int; dim: var Rect; blink: bool): int =
   var tokenClass = s.getCell(i).s
-  var styleBg = s.getBg(i)
 
   var db: DrawBuf
   db.oldX = dim.x
@@ -3356,7 +3387,7 @@ proc drawTextLine(s: var SynEdit; i: int; dim: var Rect; blink: bool): int =
           db.chars[db.charsLen] = '\0'
           db.toCursor[db.charsLen] = db.i
           if db.charsLen >= 1:
-            db.drawToken(tokenClass, s.theme.fg[tokenClass], styleBg)
+            db.drawToken(tokenClass, s.theme.fg[tokenClass])
           elif db.i == s.cursor.int:
             db.cursorDim = db.dim
           # mouse click past end of line
@@ -3375,7 +3406,7 @@ proc drawTextLine(s: var SynEdit; i: int; dim: var Rect; blink: bool): int =
                 if a == b: s.selected = (a, -1)
                 else: s.selected = (a, b - 1)
           break outerLoop
-        if cell.s != tokenClass or s.getBg(db.i) != styleBg:
+        if cell.s != tokenClass:
           break
         elif db.charsLen == high(db.chars):
           # The buffer is full. Give back the bytes of a rune that did not
@@ -3390,26 +3421,28 @@ proc drawTextLine(s: var SynEdit; i: int; dim: var Rect; blink: bool): int =
           # expand tab
           db.chars[db.charsLen] = ' '
           db.toCursor[db.charsLen] = db.i
+          db.bgs[db.charsLen] = s.getBg(db.i)
           inc db.charsLen
           var col = 1
           while col < s.tabSize and db.charsLen < high(db.chars):
             db.chars[db.charsLen] = ' '
             db.toCursor[db.charsLen] = db.i
+            db.bgs[db.charsLen] = s.getBg(db.i)
             inc db.charsLen
             inc col
           db.chars[db.charsLen] = '\0'
         else:
           db.chars[db.charsLen] = cell.c
           db.toCursor[db.charsLen] = db.i
+          db.bgs[db.charsLen] = s.getBg(db.i)
           inc db.charsLen
         inc db.i
 
       db.chars[db.charsLen] = '\0'
       db.toCursor[db.charsLen] = db.i
       if db.charsLen >= 1:
-        db.drawToken(tokenClass, s.theme.fg[tokenClass], styleBg)
+        db.drawToken(tokenClass, s.theme.fg[tokenClass])
         tokenClass = s.getCell(db.i).s
-        styleBg = s.getBg(db.i)
 
   dim = db.dim
   dim.y += fontLineSkip(s.font)
@@ -3437,7 +3470,9 @@ proc mouseSelectCurrentToken(s: var SynEdit) =
       dec first
     while last < s.len and s.getCell(last + 1).s == s.getCell(s.cursor).s:
       inc last
-  s.cursor = first.Natural
+  # Select the word left to right, with the caret at its end: that is where
+  # the next keystroke lands and where a drag across the word would leave it.
+  s.cursor = (last + 1).Natural
   s.selected = (first, last)
   s.clicks = 0
   s.cursorMoved()
