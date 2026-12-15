@@ -527,8 +527,6 @@ proc init*(app: App) =
 
   # Terminal
   app.term = createTerminal(app.termFont, driftSyneditTheme())
-  app.term.ed.appendOutput("Drift Terminal - Press Enter to execute commands\L")
-  app.term.ed.appendOutput("$ ")
 
   # Overlays
   app.commandPalette = newCommandPalette()
@@ -1735,7 +1733,34 @@ proc run*(app: App) =
             discard app.openBuffer(termAct.file)
         of saveFile:
           discard app.saveCurrentBuffer()
-        of ctrlHover, ctrlClick, noAction:
+        of ctrlClick:
+          # Open a path:line from terminal output if the clicked text is one.
+          let b = app.term.ed
+          var line = ""
+          if termAct.pos >= 0 and termAct.pos < b.len:
+            var a = termAct.pos
+            while a > 0 and b[a-1] notin {' ', '\L', '\t'}: dec a
+            var z = termAct.pos
+            while z < b.len and b[z] notin {' ', '\L', '\t'}: inc z
+            for k in a ..< z: line.add b[k]
+          if line.len > 0:
+            let parts = line.split(':')
+            var path = parts[0]
+            if not path.isAbsolute:
+              path = app.term.cwd / path
+            if fileExists(path):
+              let idx = app.openBuffer(path)
+              if idx >= 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+                var ln = 1
+                var col = 0
+                if parts.len >= 2:
+                  try: ln = parseInt(parts[1])
+                  except ValueError: discard
+                if parts.len >= 3:
+                  try: col = parseInt(parts[2]) - 1
+                  except ValueError: discard
+                app.buffers[app.currentBuffer].ed.gotoLine(ln, max(col, 0))
+        else:
           discard
     # Welcome screen (behind overlays)
     if app.screen == asWelcome:
