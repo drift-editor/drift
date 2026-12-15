@@ -56,11 +56,10 @@ jobs:
       - name: Install nimpacker
         shell: bash
         run: |
-          NIM_BIN="$(command -v nim)"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            NIM_BIN="$(cygpath -w "$NIM_BIN")"
-          fi
-          nimble --nim:"$NIM_BIN" install -y https://github.com/nimpacker/nimpacker
+          rm -rf ~/.nimble/pkgs2/nim-* ~/.nimble/pkgs/nim-* \
+            ~/.nimble/pkgs2/nimpacker-* ~/.nimble/pkgs/nimpacker-* \
+            ~/.nimble/bin/nimpacker*
+          nimble install -y https://github.com/nimpacker/nimpacker
 
       - name: Setup nimble paths
         run: nimble setup
@@ -70,8 +69,17 @@ jobs:
         run: |
           if [ "${{ matrix.target }}" = "macos" ]; then
             nimpacker build --target macos --arch universal --icon icon.png --release
+          elif [ "${{ matrix.target }}" = "windows" ]; then
+            if ! nimpacker build --target windows --icon icon.png --release; then
+              echo "nimpacker icon build failed; retrying without icon processing"
+              nimpacker build --target windows --release
+              RCEDIT=$(find ~/.nimble/pkgs2 -path "*/rcedit/bin/rcedit-x64.exe" | head -n 1)
+              if [ -n "$RCEDIT" ] && [ -f icon.ico ]; then
+                "$RCEDIT" build/windows/Release/drift.exe --set-icon icon.ico
+              fi
+            fi
           else
-            nimpacker build --target ${{ matrix.target }} --icon icon.png --release
+            nimpacker build --target linux --icon icon.png --release
           fi
 
       - name: Detect arch
