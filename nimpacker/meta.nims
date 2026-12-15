@@ -8,7 +8,6 @@ copyright = "Copyright © 2026 DriftTeam"
 minimumSystemVersion = "11.0"
 macosCategory = "public.app-category.developer-tools"
 appUsesNonExemptEncryption = false
-useZopfli = true
 
 maintainer = "DriftTeam"
 homepage = "https://github.com/drift-editor/drift"
