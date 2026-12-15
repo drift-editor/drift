@@ -60,7 +60,7 @@ jobs:
             ~/.nimble/pkgs2/nimpacker-* ~/.nimble/pkgs/nimpacker-* \
             ~/.nimble/pkgcache/githubcom_nimpackernimpacker* \
             ~/.nimble/bin/nimpacker*
-          nimble install -y "https://github.com/nimpacker/nimpacker#1cbd25717f18d1653b2505e9e0c2751a5b9aa028"
+          nimble install -y https://github.com/nimpacker/nimpacker
 
       - name: Setup nimble paths
         run: nimble setup
