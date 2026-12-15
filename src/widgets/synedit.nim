@@ -1619,6 +1619,7 @@ proc wheelScroll*(s: var SynEdit; delta: int) =
   ## text. Public because a wheel event carries only its delta -- an app that
   ## wants the panel *under the pointer* to scroll, rather than the focused
   ## one, has to route the event itself, and this is what it routes it to.
+  s.followCaret = false
   s.scrollLines(-delta * 3)
 
 proc scroll(s: var SynEdit; amount: int) =
