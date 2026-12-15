@@ -151,6 +151,84 @@ proc copyTextPreservingView(app: App; targetIdx: int; text: string; changed: boo
     app.updateTitle()
     app.updateStatus()
 
+proc reloadBufferFromDisk(app: App; idx: int; path: string): bool =
+  ## Reload buffer text from disk while keeping the view and cursor position.
+  if idx < 0 or idx >= app.buffers.len:
+    return false
+  var text: string
+  try:
+    text = readFile(path)
+  except CatchableError:
+    return false
+  app.copyTextPreservingView(idx, text, false)
+  app.buffers[idx].lastSaveTick = getTicks()
+  app.buffers[idx].lastChanged = false
+  app.lastDiffLines[idx] = getDiffLines(path)
+  app.externalChangeSuppressed.excl(path)
+  app.externalChangePending.excl(path)
+  true
+
+proc handleWatchedFileModified*(app: App; path: string) =
+  ## React to a file-watcher event for a path. A watcher notification caused by
+  ## Drift's own save is ignored when disk content already matches the buffer;
+  ## external reloads preserve cursor/scroll instead of resetting setText's view.
+  if not path.fileExists:
+    return
+  for i, b in app.buffers:
+    if b.path == path and not b.isImage and b.diffPath.len == 0:
+      var diskText = ""
+      var readable = true
+      try:
+        diskText = readFile(path)
+      except CatchableError:
+        readable = false
+      if not readable:
+        break
+      if diskText == app.buffers[i].ed.fullText():
+        # Same content (usually our own save landing on disk): do not reload.
+        app.buffers[i].lastSaveTick = getTicks()
+        app.buffers[i].lastChanged = false
+        app.externalChangeSuppressed.excl(path)
+        app.externalChangePending.excl(path)
+      elif not app.buffers[i].ed.changed:
+        discard app.reloadBufferFromDisk(i, path)
+        app.updateBufferTab(i)
+        if i == app.currentBuffer:
+          app.updateTitle()
+          app.updateStatus()
+      else:
+        if app.config.fileWatcherAutoReload:
+          if path notin app.externalChangePending:
+            let wasSuppressed = path in app.externalChangeSuppressed
+            if wasSuppressed:
+              app.externalChangeSuppressed.excl(path)
+            if not wasSuppressed:
+              let reloadPath = path
+              let bufferId = app.buffers[i].id
+              let filename = reloadPath.extractFilename
+              let dlg = newDialog("File Changed Externally", filename & " has changed on disk. Reload and discard your changes?", app.uiFont)
+              dlg.buttons = @[
+                DialogButton(label: "Reload", result: drOk, isDefault: true),
+                DialogButton(label: "Keep", result: drCancel, isCancel: true)
+              ]
+              dlg.onResult = proc(res: DialogResult) =
+                app.externalChangePending.excl(reloadPath)
+                let bufferIdx = app.bufferIndexById(bufferId)
+                if res == drOk and bufferIdx >= 0 and app.buffers[bufferIdx].path == reloadPath:
+                  discard app.reloadBufferFromDisk(bufferIdx, reloadPath)
+                  app.updateBufferTab(bufferIdx)
+                  if bufferIdx == app.currentBuffer:
+                    app.updateTitle()
+                    app.updateStatus()
+                elif res == drCancel:
+                  app.externalChangeSuppressed.incl(reloadPath)
+              dlg.centerOnScreen(app.width, app.height)
+              app.externalChangePending.incl(reloadPath)
+              app.dialogManager.show(dlg)
+        else:
+          discard app.notificationManager.warning("File changed externally: " & path.extractFilename & " — reload skipped (unsaved changes)")
+      break
+
 proc syncDocumentViews(app: App) =
   var order: seq[int]
   if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:

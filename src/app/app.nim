@@ -909,53 +909,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       case event.kind
       of feCreated, feModified:
         if path.fileExists:
-          for i, b in app.buffers:
-            if b.path == path:
-              if not b.ed.changed:
-                app.buffers[i].ed.loadFromFile(path)
-                app.buffers[i].lastSaveTick = getTicks()
-                app.buffers[i].lastChanged = false
-                app.updateBufferTab(i)
-                if i == app.currentBuffer:
-                  app.updateTitle()
-                  app.updateStatus()
-                app.externalChangeSuppressed.excl(path)
-                app.externalChangePending.excl(path)
-              else:
-                if app.config.fileWatcherAutoReload:
-                  if path notin app.externalChangePending:
-                    let wasSuppressed = path in app.externalChangeSuppressed
-                    if wasSuppressed:
-                      app.externalChangeSuppressed.excl(path)
-                    if not wasSuppressed:
-                      let reloadPath = path
-                      let bufferId = b.id
-                      let filename = reloadPath.extractFilename
-                      let dlg = newDialog("File Changed Externally", filename & " has changed on disk. Reload and discard your changes?", app.uiFont)
-                      dlg.buttons = @[
-                        DialogButton(label: "Reload", result: drOk, isDefault: true),
-                        DialogButton(label: "Keep", result: drCancel, isCancel: true)
-                      ]
-                      dlg.onResult = proc(res: DialogResult) =
-                        app.externalChangePending.excl(reloadPath)
-                        let bufferIdx = app.bufferIndexById(bufferId)
-                        if res == drOk and bufferIdx >= 0 and app.buffers[bufferIdx].path == reloadPath:
-                          app.buffers[bufferIdx].ed.loadFromFile(reloadPath)
-                          app.buffers[bufferIdx].lastSaveTick = getTicks()
-                          app.buffers[bufferIdx].lastChanged = false
-                          app.updateBufferTab(bufferIdx)
-                          if bufferIdx == app.currentBuffer:
-                            app.updateTitle()
-                            app.updateStatus()
-                          app.externalChangeSuppressed.excl(reloadPath)
-                        elif res == drCancel:
-                          app.externalChangeSuppressed.incl(reloadPath)
-                      dlg.centerOnScreen(app.width, app.height)
-                      app.externalChangePending.incl(reloadPath)
-                      app.dialogManager.show(dlg)
-                else:
-                  discard app.notificationManager.warning("File changed externally: " & path.extractFilename & " 锟?reload skipped (unsaved changes)")
-              break
+          app.handleWatchedFileModified(path)
         if path.dirExists or (path.parentDir.dirExists):
           app.fileExplorer.refresh()
       of feDeleted:
@@ -1232,12 +1186,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
             if b.ed.changed:
               discard app.notificationManager.warning("AI modified " & extractFilename(path) & " 锟?reload skipped (unsaved changes)")
             else:
-              try:
-                app.buffers[i].ed.loadFromFile(path)
-                app.buffers[i].lastSaveTick = getTicks()
-                app.buffers[i].lastChanged = false
-              except CatchableError:
-                discard
+              discard app.reloadBufferFromDisk(i, path)
             break
         app.fileExplorer.refresh()
       of amkCancel:

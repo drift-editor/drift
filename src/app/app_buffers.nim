@@ -438,6 +438,7 @@ proc saveBuffer(app: App, idx: int; silent: bool = false): bool =
     return false
   if not silent:
     discard app.notificationManager.success("Saved " & b.path.extractFilename)
+  app.externalChangeSuppressed.incl(b.path)
   app.lastDiffLines[idx] = getDiffLines(b.path)
   app.buffers[idx].lastSaveTick = getTicks()
   app.updateBufferTab(idx)
