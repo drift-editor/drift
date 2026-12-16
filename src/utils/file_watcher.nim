@@ -143,17 +143,13 @@ proc pollEvents*(fw: var FileWatcher; maxEvents = 50): seq[FileEvent] =
 
 proc closeWatcher*(fw: var FileWatcher) =
   if dmonReady:
-    for id in fw.watchIds:
-      if uint32(id) != 0:
-        withLock queueLock:
-          watchRoots.del(uint32(id))
-        unwatch(id)
     fw.watchIds.setLen(0)
     fw.watchDirs.setLen(0)
     deinitDmon()
     if queueLockInitialized:
       withLock queueLock:
         pendingEvents.clear()
+        watchRoots.clear()
       deinitLock(queueLock)
       queueLockInitialized = false
     dmonReady = false

@@ -40,3 +40,22 @@ suite "file watcher":
     check not fileExists(file)
 
     w.closeWatcher()
+
+  test "closes active watchers and supports restart":
+    let dir = getTempDir() / "drift_file_watcher_shutdown_test"
+    if dirExists(dir): removeDir(dir)
+    createDir(dir)
+    defer:
+      if dirExists(dir): removeDir(dir)
+
+    var w = newFileWatcher()
+    w.addDir(dir)
+    w.closeWatcher()
+    check w.watchIds.len == 0
+    check w.watchDirs.len == 0
+
+    w.closeWatcher()
+    w = newFileWatcher()
+    w.addDir(dir)
+    check w.watchIds.len == 1
+    w.closeWatcher()
