@@ -1329,7 +1329,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
 
       # Close button and drag handle on the right
       discard drawText(app.font, tabStripBounds.x + tabStripBounds.w - 20, tabStripBounds.y + 4,
-                       "脳", currentTheme.getColor(tcTextSecondary), color(0, 0, 0, 0))
+                       "×", currentTheme.getColor(tcTextSecondary), color(0, 0, 0, 0))
       let handleX = tabStripBounds.x + tabStripBounds.w - 50
       for i in 0..2:
         fillRect(rect(handleX + i * 6, tabStripBounds.y + 8, 4, 4),
