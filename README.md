@@ -11,7 +11,7 @@ A lightweight IDE/text editor written in Nim, built on [uirelays](https://github
 ## Features
 
 - **Fast & Lightweight**: Minimal dependencies, quick startup
-- **Syntax Highlighting**: Nim, C, C++, JavaScript, Python, Rust, Java, C#, XML, HTML, Markdown, Bash
+- **Syntax Highlighting**: Nim, C, C++, JavaScript, Python, Rust, Java, C#, XML, HTML, Markdown, Bash, JSON
 - **File Explorer**: Sidebar directory tree with git status indicators
 - **Split Editors**: Horizontal and vertical panes with independent tabs and synchronized file views
 - **Git Integration**: Status panel, changed file list, diff viewer

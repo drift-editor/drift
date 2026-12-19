@@ -207,6 +207,39 @@ block:
   expect(ed, text, "second", TokenClass.RawData)
   expect(ed, text, "beta", TokenClass.StringLit)
 
+echo "JSON tokens:"
+
+block:
+  let text = "{\n  \"name\": \"drift\",\n  \"version\": 1.2,\n  \"count\": -3,\n" &
+             "  \"exp\": 1e10,\n  \"ok\": true,\n  \"none\": null,\n" &
+             "  \"path\": \"a\\\"b\",\n  \"arr\": [1, 2]\n}\n"
+  let ed = highlighted(langJson, text)
+  expect(ed, text, "\"name\"", TokenClass.Key)
+  expect(ed, text, "\"drift\"", TokenClass.StringLit)
+  expect(ed, text, "1.2", TokenClass.FloatNumber)
+  expect(ed, text, "-3", TokenClass.DecNumber)
+  expect(ed, text, "1e10", TokenClass.FloatNumber)
+  expect(ed, text, "true", TokenClass.Builtin)
+  expect(ed, text, "null", TokenClass.Builtin)
+  expect(ed, text, "\"path\"", TokenClass.Key)
+  expect(ed, text, "\"a\\\"b\"", TokenClass.StringLit)
+  expect(ed, text, "{", TokenClass.Punctuation)
+  expect(ed, text, "[", TokenClass.Punctuation)
+
+block:
+  let text = "// header\n{\n  \"a\": 1 /* inline */\n  /* multi\n     line */\n  \"b\" : 2\n}\n"
+  let ed = highlighted(langJson, text)
+  expect(ed, text, "header", TokenClass.Comment)
+  expect(ed, text, "/* inline */", TokenClass.LongComment)
+  expect(ed, text, "line", TokenClass.LongComment)
+  expect(ed, text, "\"b\"", TokenClass.Key)
+
+block:
+  let md = "```json\n{\"a\": 1}\n```\n"
+  let ed = highlighted(langMarkdown, md)
+  expect(ed, md, "json", TokenClass.MarkdownLanguage, start = md.find("```"))
+  expect(ed, md, "\"a\"", TokenClass.Key)
+
 echo "XML/HTML and Markdown tokens:"
 
 block:
@@ -246,6 +279,9 @@ block:
   check("zsh is Bash", fileExtToLanguage(".zsh") == langBash)
   check("fence bash maps to Bash", strToLanguage("bash") == langBash)
   check("fence sh maps to Bash", strToLanguage("sh") == langBash)
+  check("json is JSON", fileExtToLanguage(".JSON") == langJson)
+  check("jsonc is JSON", fileExtToLanguage(".jsonc") == langJson)
+  check("fence json maps to JSON", strToLanguage("json") == langJson)
   check("unknown stays plain", fileExtToLanguage(".zzz") == langNone)
 
 echo "Theme token colors:"

@@ -67,7 +67,7 @@ type
   SourceLanguage* = enum
     langNone, langNim, langCpp, langCsharp, langC, langJava, langJs,
     langXml, langHtml, langConsole, langPython, langRust, langMarkdown,
-    langBash
+    langBash, langJson
 
   RenderFlag* = enum
     rfMarkdownImages,   ## Render Markdown image lines: ![alt](path)
@@ -96,7 +96,8 @@ const
     langPython: {':'},
     langRust: {'(', '[', '{'},
     langMarkdown: {},
-    langBash: {}]
+    langBash: {},
+    langJson: {'(', '[', '{'}]
 
 proc fileExtToLanguage*(ext: string): SourceLanguage =
   case ext.toLowerAscii()
@@ -112,6 +113,7 @@ proc fileExtToLanguage*(ext: string): SourceLanguage =
   of ".rs": langRust
   of ".md", ".markdown": langMarkdown
   of ".sh", ".bash", ".zsh", ".ksh": langBash
+  of ".json", ".jsonc", ".json5": langJson
   else: langNone
 
 # ---------------------------------------------------------------------------
@@ -1184,6 +1186,109 @@ proc bashNextToken(g: var GeneralTokenizer) =
   g.length = pos - g.pos
   g.pos = pos
 
+proc jsonNextToken(g: var GeneralTokenizer) =
+  const
+    identChars = {'a'..'z', 'A'..'Z', '0'..'9', '_', '-'}
+    digits = {'0'..'9'}
+    ws = {' ', '\t', '\r', '\n'}
+  var pos = g.pos
+  g.start = g.pos
+
+  template finishLineComment() =
+    g.kind = TokenClass.Comment
+    while pos < g.buf.len and g.buf[pos] != '\L': inc pos
+
+  template finishBlockComment() =
+    g.kind = TokenClass.LongComment
+    var closed = false
+    while pos < g.buf.len:
+      if g.buf[pos] == '*' and g.buf[pos + 1] == '/':
+        inc pos, 2
+        closed = true
+        break
+      if g.buf[pos] == '\L':
+        inc pos
+        break
+      inc pos
+    if closed: g.state = TokenClass.None
+
+  if g.state == TokenClass.LongComment:
+    finishBlockComment()
+  else:
+    g.state = TokenClass.None
+    case g.buf[pos]
+    of ' ', '\t', '\r', '\n':
+      g.kind = TokenClass.Whitespace
+      while pos < g.buf.len and g.buf[pos] in ws: inc pos
+    of '"':
+      inc pos
+      while pos < g.buf.len and g.buf[pos] notin {'"', '\L'}:
+        if g.buf[pos] == '\\':
+          inc pos
+          if pos < g.buf.len and g.buf[pos] != '\L': inc pos
+        else:
+          inc pos
+      if pos < g.buf.len and g.buf[pos] == '"':
+        inc pos
+        var k = pos
+        while k < g.buf.len and g.buf[k] in ws: inc k
+        g.kind = if k < g.buf.len and g.buf[k] == ':':
+                   TokenClass.Key
+                 else:
+                   TokenClass.StringLit
+      else:
+        g.kind = TokenClass.StringLit
+    of '/':
+      inc pos
+      if pos < g.buf.len and g.buf[pos] == '/':
+        inc pos
+        finishLineComment()
+      elif pos < g.buf.len and g.buf[pos] == '*':
+        inc pos
+        g.state = TokenClass.LongComment
+        finishBlockComment()
+      else:
+        g.kind = TokenClass.Operator
+    of 'a'..'z', 'A'..'Z', '_':
+      var id = ""
+      while pos < g.buf.len and g.buf[pos] in identChars:
+        id.add g.buf[pos]
+        inc pos
+      g.kind = if id in ["true", "false", "null"]:
+                 TokenClass.Builtin
+               else:
+                 TokenClass.Identifier
+    of '-', '0'..'9':
+      if g.buf[pos] == '-' and g.buf[pos + 1] notin digits:
+        inc pos
+        g.kind = TokenClass.Operator
+      else:
+        var isFloat = false
+        if g.buf[pos] == '-': inc pos
+        while pos < g.buf.len and g.buf[pos] in digits: inc pos
+        if g.buf[pos] == '.' and g.buf[pos + 1] in digits:
+          isFloat = true
+          inc pos
+          while pos < g.buf.len and g.buf[pos] in digits: inc pos
+        if g.buf[pos] in {'e', 'E'}:
+          isFloat = true
+          inc pos
+          if g.buf[pos] in {'+', '-'}: inc pos
+          while pos < g.buf.len and g.buf[pos] in digits: inc pos
+        g.kind = if isFloat: TokenClass.FloatNumber else: TokenClass.DecNumber
+    of '{', '}', '[', ']', ':', ',':
+      inc pos
+      g.kind = TokenClass.Punctuation
+    else:
+      if g.buf[pos] in OpChars:
+        g.kind = TokenClass.Operator
+        while g.buf[pos] in OpChars: inc pos
+      else:
+        if pos < g.buf.len: inc pos
+        g.kind = TokenClass.None
+  g.length = pos - g.pos
+  g.pos = pos
+
 proc rustNextToken(g: var GeneralTokenizer) =
   const
     hexChars = {'0'..'9', 'A'..'F', 'a'..'f'}
@@ -1450,6 +1555,7 @@ proc getNextToken(g: var GeneralTokenizer; lang: SourceLanguage) =
   of langPython: pythonNextToken(g)
   of langRust: rustNextToken(g)
   of langBash: bashNextToken(g)
+  of langJson: jsonNextToken(g)
   of langXml, langHtml:
     markupNextToken(g)
   of langMarkdown:
@@ -1472,6 +1578,7 @@ proc strToLanguage*(s: string): SourceLanguage =
   of "html", "htm": langHtml
   of "md", "markdown": langMarkdown
   of "bash", "sh", "shell", "zsh", "ksh": langBash
+  of "json", "jsonc", "json5": langJson
   else: langNone
 
 proc styleMarkdownLink(s: var SynEdit; lineEnd: int; i: var int): bool =
@@ -2911,7 +3018,7 @@ proc toggleComment*(s: var SynEdit) =
   inc s.version
   let prefix = case s.lang
     of langNim: "# "
-    of langC, langCpp, langCsharp, langJs, langJava, langRust: "// "
+    of langC, langCpp, langCsharp, langJs, langJava, langRust, langJson: "// "
     of langPython, langBash: "# "
     else: "# "
   let lineStart = s.getLineOffset(s.currentLine.int)
