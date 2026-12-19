@@ -106,4 +106,57 @@ block:
   check(selFill.x == token.x + 8 and selFill.w == "foo".len * 8,
         "selection background covers the word, got " & $selFill)
 
+proc clickAt(ed: var SynEdit; x, y: int; shift = false) =
+  let mods: set[Modifier] = if shift: {ShiftPressed} else: {}
+  discard ed.draw(Event(kind: MouseDownEvent, x: x, y: y, mods: mods,
+                        clicks: 1, button: LeftButton), Area, focused = true)
+  discard ed.draw(Event(kind: MouseUpEvent, x: x, y: y, mods: mods,
+                        button: LeftButton), Area, focused = true)
+
+block:
+  var ed = createSynEdit(font)
+  const text = "alpha beta\ngamma delta"
+  ed.setText(text)
+  drawn.setLen 0
+  discard ed.draw(Event(kind: NoEvent), Area, focused = true)
+  let alpha = findText("alpha")
+  let beta = findText("beta")
+  let delta = findText("delta")
+  let y0 = alpha.y + LineH div 2
+  let y1 = findText("gamma").y + LineH div 2
+
+  # Plain click then shift-click selects the range between the two carets.
+  clickAt(ed, alpha.x + 1, y0)
+  check(ed.cursor == 0, "plain click puts the caret at offset 0, got " & $ed.cursor)
+  clickAt(ed, beta.x + 8 * 2 + 1, y0, shift = true)
+  check(ed.getSelectedText() == "alpha be",
+        "shift-click selects forward range, got " & ed.getSelectedText())
+
+  # A further shift-click keeps the original anchor.
+  clickAt(ed, beta.x + 8 * 4 + 1, y0, shift = true)
+  check(ed.getSelectedText() == "alpha beta",
+        "second shift-click extends from the same anchor, got " &
+        ed.getSelectedText())
+
+  # Plain click on a later line, then shift-click backwards across lines.
+  clickAt(ed, delta.x + 1, y1)
+  check(not ed.hasSelection(), "plain click clears the old selection")
+  clickAt(ed, alpha.x + 8 * 2 + 1, y0, shift = true)
+  check(ed.getSelectedText() == "pha beta\ngamma ",
+        "shift-click selects backwards across lines, got " &
+        ed.getSelectedText())
+
+  # Shift-click after a keyboard-made selection also extends from the anchor.
+  ed.setText(text)
+  ed.gotoPos(0)
+  discard ed.handleInput(Event(kind: KeyDownEvent, key: KeyRight,
+                               mods: {ShiftPressed}), Area, focused = true)
+  drawn.setLen 0
+  discard ed.draw(Event(kind: NoEvent), Area, focused = true)
+  let beta2 = findText("beta")
+  clickAt(ed, beta2.x + 1, beta2.y + LineH div 2, shift = true)
+  check(ed.getSelectedText() == "alpha ",
+        "shift-click extends a keyboard selection, got " &
+        ed.getSelectedText())
+
 echo "All synedit selection tests passed!"

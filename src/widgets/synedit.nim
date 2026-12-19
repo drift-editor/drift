@@ -4020,6 +4020,18 @@ proc drawTextLine(s: var SynEdit; i: int; dim: var Rect; blink: bool): int =
 # Mouse handling
 # ---------------------------------------------------------------------------
 
+proc selectionAnchor(s: SynEdit): int =
+  ## Fixed end of the current range. A plain click leaves no selection, so the
+  ## caret itself is the anchor; with a selection, the end the caret is not
+  ## sitting at is the anchor.
+  if s.selected.b >= 0:
+    if s.cursor.int == s.selected.b + 1:
+      return s.selected.a
+    if s.cursor.int == s.selected.a:
+      return s.selected.b + 1
+    return s.selected.a
+  s.cursor.int
+
 proc mouseSelectCurrentToken(s: var SynEdit) =
   var first = s.cursor.int
   var last = s.cursor.int
@@ -4603,6 +4615,16 @@ proc handleInput*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditActi
     elif area.contains(point(e.x, e.y)):
       if LinkMod in e.mods:
         s.setCursorFromMouse(e.x, e.y, 1)
+      elif ShiftPressed in e.mods:
+        # Shift-click extends from the fixed end of the current range to the
+        # clicked caret position, leaving that anchor in place for further
+        # shift-clicks or a drag.
+        let anchor = s.selectionAnchor()
+        s.mouseX = e.x
+        s.mouseY = e.y
+        s.clicks = 1
+        s.mouseDragging = true
+        s.dragStartPos = anchor
       elif e.clicks >= 3:
         s.setCursorFromMouse(e.x, e.y, 1)
         s.mouseSelectWholeLine()
