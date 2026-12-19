@@ -1,6 +1,6 @@
 import os
 
-version       = "0.2.1"
+version       = "0.2.2"
 author        = "DriftTeam"
 description   = "Drift - Lightweight IDE / text editor"
 license       = "AGPL-3.0 or Commercial"
