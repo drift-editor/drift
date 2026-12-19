@@ -36,7 +36,7 @@ proc languageIdFor*(path: string): string =
   of ".java": "java"
   of ".rs": "rust"
   of ".html", ".htm": "html"
-  of ".xml": "xml"
+  of ".xml", ".plist", ".xhtml", ".xsd", ".xsl", ".xslt": "xml"
   of ".md", ".markdown": "markdown"
   of ".sh", ".bash", ".zsh", ".ksh": "bash"
   of ".json", ".jsonc", ".json5": "json"

@@ -107,7 +107,7 @@ proc fileExtToLanguage*(ext: string): SourceLanguage =
   of ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx": langJs
   of ".java": langJava
   of ".cs": langCsharp
-  of ".xml": langXml
+  of ".xml", ".plist", ".xhtml", ".xsd", ".xsl", ".xslt": langXml
   of ".html", ".htm": langHtml
   of ".py", ".pyw": langPython
   of ".rs": langRust
@@ -1458,6 +1458,17 @@ proc markupNextToken(g: var GeneralTokenizer) =
     finish(TokenClass.LongComment)
     return
 
+  # Continuation of a CDATA section.
+  if g.state == TokenClass.RawData:
+    while pos < g.buf.len:
+      if g.buf[pos] == ']' and g.buf[pos+1] == ']' and g.buf[pos+2] == '>':
+        inc(pos, 3)
+        g.state = TokenClass.None
+        break
+      inc(pos)
+    finish(TokenClass.RawData)
+    return
+
   # Continuation of a tag that spans lines.
   if g.state in {TokenClass.TagStart, TokenClass.TagEnd}:
     let tagKind = g.state
@@ -1511,6 +1522,20 @@ proc markupNextToken(g: var GeneralTokenizer) =
         inc(pos)
       if not closed: g.state = TokenClass.LongComment
       finish(TokenClass.LongComment)
+    elif g.buf[pos+1] == '!' and g.buf[pos+2] == '[' and
+         g.buf[pos+3] == 'C' and g.buf[pos+4] == 'D' and
+         g.buf[pos+5] == 'A' and g.buf[pos+6] == 'T' and
+         g.buf[pos+7] == 'A' and g.buf[pos+8] == '[':
+      var closed = false
+      inc(pos, 9)
+      while pos < g.buf.len:
+        if g.buf[pos] == ']' and g.buf[pos+1] == ']' and g.buf[pos+2] == '>':
+          inc(pos, 3)
+          closed = true
+          break
+        inc(pos)
+      if not closed: g.state = TokenClass.RawData
+      finish(TokenClass.RawData)
     elif g.buf[pos+1] in {'?', '!'}:
       inc(pos)
       while pos < g.buf.len and g.buf[pos] != '>': inc(pos)
@@ -1574,7 +1599,7 @@ proc strToLanguage*(s: string): SourceLanguage =
   of "js", "javascript", "jsx", "mjs", "cjs", "ts", "typescript", "tsx": langJs
   of "py", "python": langPython
   of "rs", "rust": langRust
-  of "xml": langXml
+  of "xml", "plist", "xhtml", "xsd", "xsl", "xslt": langXml
   of "html", "htm": langHtml
   of "md", "markdown": langMarkdown
   of "bash", "sh", "shell", "zsh", "ksh": langBash

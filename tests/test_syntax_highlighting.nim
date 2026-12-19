@@ -257,6 +257,30 @@ block:
   expect(ed, text, "<?xml", TokenClass.Directive)
 
 block:
+  let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" &
+             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " &
+             "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" &
+             "<plist version=\"1.0\">\n<dict>\n" &
+             "  <key>CFBundleName</key>\n  <string>Drift</string>\n" &
+             "  <key>Enabled</key>\n  <true/>\n" &
+             "  <key>Count</key>\n  <integer>3</integer>\n" &
+             "  <data><![CDATA[line1\nline2 > AQID]]></data>\n" &
+             "</dict>\n</plist>\n"
+  let ed = highlighted(langXml, text)
+  expect(ed, text, "<?xml", TokenClass.Directive)
+  expect(ed, text, "<!DOCTYPE", TokenClass.Directive, start = text.find("<!DOCTYPE"))
+  expect(ed, text, "<plist", TokenClass.TagStart)
+  expect(ed, text, "version", TokenClass.Key, start = text.find("<plist"))
+  expect(ed, text, "\"1.0\"", TokenClass.StringLit, start = text.find("<plist"))
+  expect(ed, text, "<key", TokenClass.TagStart)
+  expect(ed, text, "CFBundleName", TokenClass.Text)
+  expect(ed, text, "</key", TokenClass.TagEnd)
+  expect(ed, text, "<true", TokenClass.TagStart, start = text.find("<true"))
+  expect(ed, text, "/>", TokenClass.TagStandalone, start = text.find("<true"))
+  expect(ed, text, "<![CDATA[line1", TokenClass.RawData)
+  expect(ed, text, "line2 > AQID", TokenClass.RawData)
+
+block:
   let text = "# Title\nA [link](https://example.com) and `code`.\n```nim\nlet x: int = 1\n```\n"
   let ed = highlighted(langMarkdown, text)
   expect(ed, text, "Title", TokenClass.Keyword)
@@ -282,6 +306,9 @@ block:
   check("json is JSON", fileExtToLanguage(".JSON") == langJson)
   check("jsonc is JSON", fileExtToLanguage(".jsonc") == langJson)
   check("fence json maps to JSON", strToLanguage("json") == langJson)
+  check("plist is XML", fileExtToLanguage(".PLIST") == langXml)
+  check("xhtml is XML", fileExtToLanguage(".xhtml") == langXml)
+  check("fence plist maps to XML", strToLanguage("plist") == langXml)
   check("unknown stays plain", fileExtToLanguage(".zzz") == langNone)
 
 echo "Theme token colors:"

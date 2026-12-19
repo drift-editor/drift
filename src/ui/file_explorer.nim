@@ -99,6 +99,7 @@ proc getIcon(node: FileNode): IconId =
     of ".md", ".txt", ".rst": iiFile
     of ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg": iiGear
     of ".html", ".htm", ".css", ".scss", ".sass": iiFileCode
+    of ".plist", ".xhtml", ".xsd", ".xsl", ".xslt": iiFileCode
     of ".png", ".jpg", ".jpeg", ".gif", ".svg", ".bmp", ".webp": iiFileMedia
     else: iiFile
 
