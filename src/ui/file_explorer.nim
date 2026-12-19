@@ -95,6 +95,7 @@ proc getIcon(node: FileNode): IconId =
     case ext
     of ".nim": iiFileCode
     of ".py", ".js", ".ts", ".rs", ".go", ".c", ".cpp", ".h", ".hpp", ".java": iiFileCode
+    of ".sh", ".bash", ".zsh", ".ksh": iiFileCode
     of ".md", ".txt", ".rst": iiFile
     of ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg": iiGear
     of ".html", ".htm", ".css", ".scss", ".sass": iiFileCode

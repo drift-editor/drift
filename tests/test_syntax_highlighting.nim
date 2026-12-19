@@ -160,6 +160,53 @@ block:
   expect(ed, csText, "bool", TokenClass.Builtin)
   expect(ed, csText, "return", TokenClass.ControlFlow)
 
+echo "Bash tokens:"
+
+block:
+  let text = "#!/usr/bin/env bash\nset -euo pipefail\nname=\"world\"\nage=42\nif [ -f \"$name\" ]; then\n  echo \"hello $name\" > out.txt\nfi\n" &
+             "greet() {\n  echo 'hi' # note\n}\nfunction build {\n  cp $src ${DEST:-/tmp} && exit 0\n}\n"
+  let ed = highlighted(langBash, text)
+  expect(ed, text, "#!/usr/bin/env bash", TokenClass.Comment)
+  expect(ed, text, "set", TokenClass.Builtin)
+  expect(ed, text, "name", TokenClass.Reference)
+  expect(ed, text, "\"world\"", TokenClass.StringLit)
+  expect(ed, text, "42", TokenClass.DecNumber)
+  expect(ed, text, "if", TokenClass.ControlFlow)
+  expect(ed, text, "then", TokenClass.ControlFlow)
+  expect(ed, text, "echo", TokenClass.Builtin, start = text.find("echo", text.find("then")))
+  expect(ed, text, "\"hello $name\"", TokenClass.StringLit, at = 1)
+  expect(ed, text, ">", TokenClass.Operator, start = text.find("> out"))
+  expect(ed, text, "fi", TokenClass.ControlFlow)
+  expect(ed, text, "greet", TokenClass.ProcName)
+  expect(ed, text, "echo", TokenClass.Builtin, start = text.find("echo", text.find("greet")))
+  expect(ed, text, "'hi'", TokenClass.RawData)
+  expect(ed, text, "note", TokenClass.Comment)
+  expect(ed, text, "build", TokenClass.ProcName)
+  expect(ed, text, "$src", TokenClass.Reference)
+  expect(ed, text, "${DEST:-/tmp}", TokenClass.Reference)
+  expect(ed, text, "&&", TokenClass.Operator)
+
+block:
+  let text = "msg=\"line\\nnext\"\nfoo#bar\nvar=1\n"
+  let ed = highlighted(langBash, text)
+  expect(ed, text, "\\n", TokenClass.EscapeSequence)
+  expect(ed, text, "#", TokenClass.Identifier, start = text.find("foo"))
+  expect(ed, text, "var", TokenClass.Reference, start = text.find("var="))
+
+block:
+  let md = "```bash\nif [ -f \"$x\" ]; then\n  echo hi\nfi\n```\n"
+  let ed = highlighted(langMarkdown, md)
+  expect(ed, md, "bash", TokenClass.MarkdownLanguage, start = md.find("```"))
+  expect(ed, md, "if", TokenClass.ControlFlow)
+  expect(ed, md, "echo", TokenClass.Builtin)
+
+block:
+  # Multi-line quoted strings keep their state on the next line.
+  let text = "msg='first\nsecond'\ndq=\"alpha\nbeta\"\n"
+  let ed = highlighted(langBash, text)
+  expect(ed, text, "second", TokenClass.RawData)
+  expect(ed, text, "beta", TokenClass.StringLit)
+
 echo "XML/HTML and Markdown tokens:"
 
 block:
@@ -194,6 +241,11 @@ block:
   check("tsx is highlighted as JS", fileExtToLanguage(".TSX") == langJs)
   check("cc is C++", fileExtToLanguage(".cc") == langCpp)
   check("fence ts maps to JS", strToLanguage("typescript") == langJs)
+  check("sh is Bash", fileExtToLanguage(".SH") == langBash)
+  check("bash is Bash", fileExtToLanguage(".bash") == langBash)
+  check("zsh is Bash", fileExtToLanguage(".zsh") == langBash)
+  check("fence bash maps to Bash", strToLanguage("bash") == langBash)
+  check("fence sh maps to Bash", strToLanguage("sh") == langBash)
   check("unknown stays plain", fileExtToLanguage(".zzz") == langNone)
 
 echo "Theme token colors:"

@@ -66,7 +66,8 @@ const
 type
   SourceLanguage* = enum
     langNone, langNim, langCpp, langCsharp, langC, langJava, langJs,
-    langXml, langHtml, langConsole, langPython, langRust, langMarkdown
+    langXml, langHtml, langConsole, langPython, langRust, langMarkdown,
+    langBash
 
   RenderFlag* = enum
     rfMarkdownImages,   ## Render Markdown image lines: ![alt](path)
@@ -94,7 +95,8 @@ const
     langConsole: {},
     langPython: {':'},
     langRust: {'(', '[', '{'},
-    langMarkdown: {}]
+    langMarkdown: {},
+    langBash: {}]
 
 proc fileExtToLanguage*(ext: string): SourceLanguage =
   case ext.toLowerAscii()
@@ -109,6 +111,7 @@ proc fileExtToLanguage*(ext: string): SourceLanguage =
   of ".py", ".pyw": langPython
   of ".rs": langRust
   of ".md", ".markdown": langMarkdown
+  of ".sh", ".bash", ".zsh", ".ksh": langBash
   else: langNone
 
 # ---------------------------------------------------------------------------
@@ -550,6 +553,19 @@ const
     "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str",
     "String", "Vec", "Option", "Result", "Box", "Rc", "Arc"]
 
+  bashControlFlow = ["if", "then", "elif", "else", "fi", "for", "while",
+    "until", "do", "done", "case", "esac", "select", "in", "function",
+    "return", "break", "continue"]
+  bashKeywords = ["time", "coproc"]
+  bashBuiltins = ["alias", "bg", "bind", "builtin", "caller", "cd", "command",
+    "compgen", "complete", "compopt", "declare", "dirs", "disown", "echo",
+    "enable", "eval", "exec", "exit", "export", "false", "fc", "fg",
+    "getopts", "hash", "help", "history", "jobs", "kill", "let", "local",
+    "logout", "mapfile", "popd", "printf", "pushd", "pwd", "read",
+    "readarray", "readonly", "set", "shift", "shopt", "source", "suspend",
+    "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask",
+    "unalias", "unset", "wait"]
+
   OpChars = {'+', '-', '*', '/', '\\', '<', '>', '!', '?', '^', '.',
              '|', '=', '%', '&', '$', '@', '~', ':', '\x80'..'\xFF'}
 
@@ -594,6 +610,42 @@ proc classifyClike(id: string; keywords, controlFlow, builtins: openArray[string
   if builtins.contains(id): return TokenClass.Builtin
   if id.len > 0 and id[0] in {'A'..'Z'}: return TokenClass.Type
   TokenClass.Identifier
+
+proc bashPrevWordIs(buf: ptr SynEdit; start: int; words: openArray[string]): bool =
+  var i = start - 1
+  while i >= 0 and buf[i] in {' ', '\t'}: dec i
+  let stop = i
+  while i >= 0 and buf[i] in {'a'..'z', 'A'..'Z', '0'..'9', '_'}: dec i
+  if stop <= i: return false
+  var word = ""
+  for j in i + 1 .. stop: word.add buf[j]
+  word in words
+
+proc classifyBash(id: string; pos: int; buf: ptr SynEdit): TokenClass =
+  ## Assignment target: `NAME=value`, `NAME+=value`.
+  if buf[pos] == '=' and buf[pos + 1] != '=':
+    return TokenClass.Reference
+  if buf[pos] == '+' and buf[pos + 1] == '=':
+    return TokenClass.Reference
+  ## Function declaration: `name() { ... }` (spaces before `()` allowed).
+  var k = pos
+  while k < buf.len and buf[k] in {' ', '\t'}: inc k
+  if k < buf.len and buf[k] == '(':
+    var m = k + 1
+    while m < buf.len and buf[m] in {' ', '\t'}: inc m
+    if m < buf.len and buf[m] == ')':
+      return TokenClass.ProcName
+  if bashPrevWordIs(buf, pos - id.len, ["function"]):
+    return TokenClass.ProcName
+  if bashControlFlow.contains(id): return TokenClass.ControlFlow
+  if bashKeywords.contains(id): return TokenClass.Keyword
+  if bashBuiltins.contains(id): return TokenClass.Builtin
+  TokenClass.Identifier
+
+proc bashCommentStart(buf: ptr SynEdit; pos: int): bool =
+  ## `#` starts a comment only at the start of a word.
+  if pos <= 0: return true
+  buf[pos - 1] in {' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>', '{', '}'}
 
 proc nimMultilineComment(g: var GeneralTokenizer; pos: int;
                          isDoc: bool): int =
@@ -947,6 +999,191 @@ proc pythonNextToken(g: var GeneralTokenizer) =
   g.length = pos - g.pos
   g.pos = pos
 
+proc bashNextToken(g: var GeneralTokenizer) =
+  const
+    identStart = {'a'..'z', 'A'..'Z', '_'}
+    identChars = {'a'..'z', 'A'..'Z', '0'..'9', '_'}
+    hexChars = {'0'..'9', 'A'..'F', 'a'..'f'}
+    bashOpChars = {'|', '&', '<', '>', '=', '!', '+', '-', '*', '/',
+                   '%', '?', '~', '^', '@'}
+  var pos = g.pos
+  g.start = g.pos
+
+  # Continuation of a double-quoted string (StringLit), a single-quoted
+  # literal (RawData), or an ANSI-C $'...' string (CharLit). The newline
+  # cell carries the state across lines.
+  if g.state == TokenClass.StringLit:
+    g.kind = TokenClass.StringLit
+    case g.buf[pos]
+    of '"':
+      inc pos
+      g.state = TokenClass.None
+    of '\\':
+      inc pos
+      if pos < g.buf.len and g.buf[pos] == '\L':
+        inc pos
+      else:
+        if pos < g.buf.len: inc pos
+        g.kind = TokenClass.EscapeSequence
+    of '\L':
+      inc pos
+    else:
+      while pos < g.buf.len and g.buf[pos] notin {'"', '\\', '\L'}: inc pos
+  elif g.state == TokenClass.RawData:
+    g.kind = TokenClass.RawData
+    case g.buf[pos]
+    of '\'':
+      inc pos
+      g.state = TokenClass.None
+    of '\L':
+      inc pos
+    else:
+      while pos < g.buf.len and g.buf[pos] notin {'\'', '\L'}: inc pos
+  elif g.state == TokenClass.CharLit:
+    g.kind = TokenClass.CharLit
+    case g.buf[pos]
+    of '\'':
+      inc pos
+      g.state = TokenClass.None
+    of '\\':
+      inc pos
+      if pos < g.buf.len and g.buf[pos] == '\L':
+        inc pos
+      else:
+        if pos < g.buf.len: inc pos
+        g.kind = TokenClass.EscapeSequence
+    of '\L':
+      inc pos
+    else:
+      while pos < g.buf.len and g.buf[pos] notin {'\'', '\\', '\L'}: inc pos
+  else:
+    g.state = TokenClass.None
+    case g.buf[pos]
+    of ' ', '\x09'..'\x0D':
+      g.kind = TokenClass.Whitespace
+      while pos < g.buf.len and g.buf[pos] in {' ', '\x09'..'\x0D'}: inc(pos)
+    of '#':
+      if bashCommentStart(g.buf, pos):
+        g.kind = TokenClass.Comment
+        while pos < g.buf.len and g.buf[pos] != '\L': inc(pos)
+      else:
+        inc pos
+        g.kind = TokenClass.Identifier
+    of '\'':
+      inc pos
+      while pos < g.buf.len and g.buf[pos] notin {'\'', '\L'}: inc(pos)
+      g.kind = TokenClass.RawData
+      if pos < g.buf.len:
+        if g.buf[pos] == '\'':
+          inc pos
+        else:
+          inc pos
+          g.state = TokenClass.RawData
+    of '"':
+      inc pos
+      while pos < g.buf.len and g.buf[pos] notin {'"', '\\', '\L'}: inc(pos)
+      g.kind = TokenClass.StringLit
+      if pos < g.buf.len:
+        case g.buf[pos]
+        of '"': inc pos
+        of '\\': g.state = TokenClass.StringLit
+        of '\L':
+          inc pos
+          g.state = TokenClass.StringLit
+        else: discard
+    of '\\':
+      g.kind = TokenClass.EscapeSequence
+      inc pos
+      if pos < g.buf.len: inc pos
+    of '$':
+      inc pos
+      if pos < g.buf.len and g.buf[pos] == '\'':
+        inc pos
+        while pos < g.buf.len and g.buf[pos] notin {'\'', '\\', '\L'}: inc(pos)
+        g.kind = TokenClass.CharLit
+        if pos < g.buf.len:
+          case g.buf[pos]
+          of '\'': inc pos
+          of '\\': g.state = TokenClass.CharLit
+          of '\L':
+            inc pos
+            g.state = TokenClass.CharLit
+          else: discard
+      elif pos < g.buf.len and g.buf[pos] == '"':
+        inc pos
+        while pos < g.buf.len and g.buf[pos] notin {'"', '\\', '\L'}: inc(pos)
+        g.kind = TokenClass.StringLit
+        if pos < g.buf.len:
+          case g.buf[pos]
+          of '"': inc pos
+          of '\\': g.state = TokenClass.StringLit
+          of '\L':
+            inc pos
+            g.state = TokenClass.StringLit
+          else: discard
+      elif pos < g.buf.len and g.buf[pos] == '{':
+        inc pos
+        var depth = 1
+        while pos < g.buf.len and g.buf[pos] != '\L' and depth > 0:
+          case g.buf[pos]
+          of '\\':
+            inc pos
+            if pos < g.buf.len and g.buf[pos] != '\L': inc pos
+          of '{': inc depth; inc pos
+          of '}': dec depth; inc pos
+          else: inc pos
+        g.kind = TokenClass.Reference
+      elif pos < g.buf.len and g.buf[pos] == '(':
+        inc pos
+        if pos < g.buf.len and g.buf[pos] == '(': inc pos
+        g.kind = TokenClass.Operator
+      elif pos < g.buf.len and g.buf[pos] in identStart:
+        while pos < g.buf.len and g.buf[pos] in identChars: inc pos
+        g.kind = TokenClass.Reference
+      elif pos < g.buf.len and g.buf[pos] in {'0'..'9'}:
+        while pos < g.buf.len and g.buf[pos] in {'0'..'9'}: inc pos
+        g.kind = TokenClass.Reference
+      elif pos < g.buf.len and g.buf[pos] in {'?', '#', '@', '*', '$', '!', '-', '_'}:
+        inc pos
+        g.kind = TokenClass.Reference
+      else:
+        g.kind = TokenClass.Operator
+    of 'a'..'z', 'A'..'Z', '_', '\x80'..'\xFF':
+      var id = ""
+      while pos < g.buf.len and g.buf[pos] in identChars + {'\x80'..'\xFF'}:
+        id.add g.buf[pos]
+        inc pos
+      g.kind = classifyBash(id, pos, g.buf)
+    of '0'..'9':
+      if g.buf[pos] == '0' and g.buf[pos + 1] in {'x', 'X'}:
+        inc pos, 2
+        while pos < g.buf.len and g.buf[pos] in hexChars: inc pos
+        g.kind = TokenClass.HexNumber
+      else:
+        while pos < g.buf.len and g.buf[pos] in {'0'..'9'}: inc pos
+        if g.buf[pos] == '#' and g.buf[pos + 1] in identChars:
+          inc pos
+          while pos < g.buf.len and g.buf[pos] in identChars: inc pos
+          g.kind = TokenClass.DecNumber
+        elif g.buf[pos] == '.' and g.buf[pos + 1] in {'0'..'9'}:
+          inc pos
+          while pos < g.buf.len and g.buf[pos] in {'0'..'9'}: inc pos
+          g.kind = TokenClass.FloatNumber
+        else:
+          g.kind = TokenClass.DecNumber
+    of '(', ')', '[', ']', '{', '}', ';', ',', '.', ':':
+      inc pos
+      g.kind = TokenClass.Punctuation
+    else:
+      if g.buf[pos] in bashOpChars:
+        g.kind = TokenClass.Operator
+        while g.buf[pos] in bashOpChars: inc pos
+      else:
+        if pos < g.buf.len: inc pos
+        g.kind = TokenClass.None
+  g.length = pos - g.pos
+  g.pos = pos
+
 proc rustNextToken(g: var GeneralTokenizer) =
   const
     hexChars = {'0'..'9', 'A'..'F', 'a'..'f'}
@@ -1212,6 +1449,7 @@ proc getNextToken(g: var GeneralTokenizer; lang: SourceLanguage) =
   of langCsharp: clikeNextToken(g, cppKeywords, cppControlFlow, csharpBuiltins)
   of langPython: pythonNextToken(g)
   of langRust: rustNextToken(g)
+  of langBash: bashNextToken(g)
   of langXml, langHtml:
     markupNextToken(g)
   of langMarkdown:
@@ -1233,6 +1471,7 @@ proc strToLanguage*(s: string): SourceLanguage =
   of "xml": langXml
   of "html", "htm": langHtml
   of "md", "markdown": langMarkdown
+  of "bash", "sh", "shell", "zsh", "ksh": langBash
   else: langNone
 
 proc styleMarkdownLink(s: var SynEdit; lineEnd: int; i: var int): bool =
@@ -2332,7 +2571,7 @@ proc insertEnter(s: var SynEdit; smartIndent = true) =
   while i >= 1:
     case s[i-1]
     of '\L': break
-    of '#': (if s.lang == langNim: inComment = true)
+    of '#': (if s.lang in {langNim, langBash}: inComment = true)
     else: discard
     dec i
   var toInsert = "\L"
@@ -2673,7 +2912,7 @@ proc toggleComment*(s: var SynEdit) =
   let prefix = case s.lang
     of langNim: "# "
     of langC, langCpp, langCsharp, langJs, langJava, langRust: "// "
-    of langPython: "# "
+    of langPython, langBash: "# "
     else: "# "
   let lineStart = s.getLineOffset(s.currentLine.int)
   # check if line already starts with the comment prefix

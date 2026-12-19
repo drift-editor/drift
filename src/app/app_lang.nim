@@ -14,6 +14,7 @@ proc langToString(lang: SourceLanguage): string =
   of langPython: "Python"
   of langRust: "Rust"
   of langMarkdown: "Markdown"
+  of langBash: "Bash"
   of langNone: "Plain Text"
 
 

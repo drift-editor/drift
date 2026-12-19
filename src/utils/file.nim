@@ -38,6 +38,7 @@ proc languageIdFor*(path: string): string =
   of ".html", ".htm": "html"
   of ".xml": "xml"
   of ".md", ".markdown": "markdown"
+  of ".sh", ".bash", ".zsh", ".ksh": "bash"
   else: ""
 
 proc getUntrackedFileContent*(path, filePath: string): string =
