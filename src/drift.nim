@@ -4,6 +4,7 @@ import std/os
 import app/app
 import core/config
 import core/cli
+import core/env_guard
 
 proc printUsage() =
   echo "Drift Editor"
@@ -25,6 +26,7 @@ proc printUsage() =
   echo "  -?, --help               Show this help"
 
 proc main() =
+  scrubDyldLibraryPathAndReexec()
   var config = loadConfig()
 
   var args: seq[string] = @[]
