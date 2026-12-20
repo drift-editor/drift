@@ -4,6 +4,7 @@
 ## lightweight/heavyweight preset get a badge. Selecting a model triggers an
 ## action menu (Set as Light / Set as Heavy / Set API Key) via callback.
 
+import std/strutils
 import uirelays
 import uirelays/screen
 import uirelays/input
@@ -68,10 +69,19 @@ proc centerOnScreen*(dialog: ModelSelectDialog, screenWidth, screenHeight: int) 
   dialog.bounds.x = (screenWidth - dialog.bounds.w) div 2
   dialog.bounds.y = (screenHeight - dialog.bounds.h) div 2
 
-proc show*(dialog: ModelSelectDialog) =
+proc show*(dialog: ModelSelectDialog; activePreset = "";
+           activeProvider = ""; activeModel = "") =
   dialog.isVisible = true
   dialog.selectedIndex = 0
-  dialog.scrollOffset = 0
+  # Auto selects the Auto item; other presets select their configured model.
+  if activePreset.toLowerAscii() != "auto" and activeModel.len > 0:
+    for i, item in dialog.items:
+      if item.kind == msiModel and item.providerId == activeProvider and
+         item.model == activeModel:
+        dialog.selectedIndex = i
+        break
+  let visibleRows = (dialog.bounds.h - 44 - 16) div ItemHeight
+  dialog.scrollOffset = max(0, dialog.selectedIndex - visibleRows + 1)
 
 proc hide*(dialog: ModelSelectDialog) =
   dialog.isVisible = false

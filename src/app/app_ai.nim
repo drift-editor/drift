@@ -26,6 +26,14 @@ proc agentLabel(agentId: string): string =
       return a.label
   return agentId.capitalizeAscii()
 
+proc aiPlaceholder*(agentId: string): string =
+  ## User-facing composer placeholder. Don't expose internal ids like "Built-in".
+  let id = agentId.toLowerAscii()
+  if id.len == 0 or id == "builtin" or id == "custom":
+    "Ask AI..."
+  else:
+    "Ask " & agentLabel(agentId) & "..."
+
 proc aiSubtitle(config: cfg.AppConfig): string =
   let agent = agentLabel(config.aiAgent)
   if config.aiAgent.toLowerAscii() == "builtin":
@@ -99,7 +107,7 @@ proc applyAgent(app: App, agentId: string) =
     app.aiThread.shutdown()
     app.aiThread = nil
   app.aiPanel.clearChat()
-  app.aiPanel.placeholder = "Ask " & agentLabel(agentId) & "..."
+  app.aiPanel.placeholder = aiPlaceholder(agentId)
   app.aiPanel.subtitle = aiSubtitle(app.config)
   app.aiPanel.showModelControls = isHttpAgent(agentId)
   app.refreshThinkingControls()
@@ -197,6 +205,7 @@ proc showUnifiedModelDialog(app: App) =
   app.modelSelectDialog.enabledModels = app.config.aiEnabledModels
   app.modelSelectDialog.setModels(allBuiltinModels(app.config))
   app.modelSelectDialog.centerOnScreen(app.width, app.height)
+  let (activeProvider, activeModel) = cfg.effectiveModel(app.config)
   app.modelSelectDialog.onSelectAuto = proc() =
     app.selectPreset("auto")
   app.modelSelectDialog.onSelectModel = proc(providerId, model: string) =
@@ -214,7 +223,7 @@ proc showUnifiedModelDialog(app: App) =
     saveAppConfig(app)
     # Refresh the dialog to show updated disabled state.
     app.modelSelectDialog.enabledModels = app.config.aiEnabledModels
-  app.modelSelectDialog.show()
+  app.modelSelectDialog.show(app.config.aiModelPreset, activeProvider, activeModel)
   discard app.interaction.consume()
 
 proc showModelActionMenu(app: App, providerId, model: string) =

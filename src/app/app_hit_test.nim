@@ -135,7 +135,7 @@ proc classifyNodeHit(app: App; layout: AppLayout; editorLayout: EditorLayout;
                      interactive: interactive)
   if id == "aiPanel":
     var cursor = curDefault
-    if app.aiPanel.hoverNewChat or app.aiPanel.hoverStop or app.aiPanel.hoverModelMenu or
+    if app.aiPanel.hoverAgentMenu or app.aiPanel.hoverSendButton or app.aiPanel.hoverModelMenu or
        app.aiPanel.hoverPlanMode or app.aiPanel.hoverVariants:
       cursor = curHand
     elif app.aiPanel.hoverInput:

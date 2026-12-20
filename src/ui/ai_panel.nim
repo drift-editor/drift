@@ -96,9 +96,8 @@ type
     onModelMenu*: proc(x, y: int)
     onPlanModeToggle*: proc()
     onVariantsMenu*: proc(x, y: int)
-    hoverNewChat*: bool
     hoverAgentMenu*: bool
-    hoverStop*: bool
+    hoverSendButton*: bool
     hoverModelMenu*: bool
     hoverPlanMode*: bool
     hoverVariants*: bool
@@ -141,9 +140,8 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     onAgentMenu: nil,
     onModelMenu: nil,
     onPlanModeToggle: nil,
-    hoverNewChat: false,
     hoverAgentMenu: false,
-    hoverStop: false,
+    hoverSendButton: false,
     hoverModelMenu: false,
     hoverPlanMode: false,
     hoverVariants: false,
@@ -707,7 +705,7 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
         panel.sendCurrentMessage()
       return true
 
-    # New Chat icon button: choose provider to start a new agent session
+    # Agent menu button: switch provider/agent and start a fresh session
     let iconBtnSize = 28
     let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
     let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
@@ -757,8 +755,7 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     let iconBtnSize = 28
     let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
     let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
-    panel.hoverNewChat = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize).contains(point(e.x, e.y))
-    panel.hoverAgentMenu = panel.hoverNewChat
+    panel.hoverAgentMenu = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize).contains(point(e.x, e.y))
     panel.hoverModelMenu = false
     panel.hoverVariants = false
     panel.hoverInput = false
@@ -788,7 +785,7 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     let inputBoundsH = InputHeight - ToolbarHeight - 12
     let sendBtnX = bounds.x + MessagePadding + inputBoundsW - sendBtnSize - 4
     let sendBtnY = inputBoundsY + inputBoundsH - sendBtnSize - 4
-    panel.hoverStop = rect(sendBtnX, sendBtnY, sendBtnSize, sendBtnSize).contains(point(e.x, e.y))
+    panel.hoverSendButton = rect(sendBtnX, sendBtnY, sendBtnSize, sendBtnSize).contains(point(e.x, e.y))
     return true
 
   if e.kind == MouseWheelEvent:
@@ -906,6 +903,21 @@ proc messageIndexAt*(panel: AIPanel, y: int, font: Font, bounds: Rect): int =
       return bubble.messageIndex
   return -1
 
+proc truncateToWidth(text: string; font: Font; maxW: int): string =
+  ## Fit `text` into `maxW`, cutting at a rune boundary and appending an ellipsis.
+  if text.len == 0 or maxW <= 0:
+    return ""
+  if font.measureText(text).w <= maxW:
+    return text
+  const Ellipsis = "…"
+  var cut = text.len
+  while cut > 0:
+    cut = prevRuneBoundary(text, cut)
+    let candidate = text[0 ..< cut] & Ellipsis
+    if font.measureText(candidate).w <= maxW:
+      return candidate
+  ""
+
 proc chunkColor(kind: MdSegmentKind; isUser: bool; bubbleTextColor, textMuted, accentC: Color): Color =
   ## Choose a render color for a markdown chunk. User bubbles keep a single
   ## color so the accent background stays readable.
@@ -935,22 +947,29 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   # Header
   fillRect(rect(bounds.x, bounds.y, bounds.w, HeaderHeight), headerBg)
   fillRect(rect(bounds.x, bounds.y + HeaderHeight - 1, bounds.w, 1), borderC)
-  let headerTextY = bounds.y + (HeaderHeight - fm.lineHeight) div 2
-  discard font.drawText(bounds.x + 12, headerTextY, "AI Chat", textC, color(0, 0, 0, 0))
-  if panel.subtitle.len > 0:
-    let subtitleW = font.measureText(panel.subtitle).w
-    let subtitleX = bounds.x + bounds.w - 108 - subtitleW
-    let minSubtitleX = bounds.x + 80
-    if subtitleX >= minSubtitleX:
-      discard font.drawText(subtitleX, headerTextY, panel.subtitle, textMuted, color(0, 0, 0, 0))
-
-  # Header buttons
-  # New Chat icon button (soft hover fill, consistent with other icon buttons)
   let iconBtnSize = 28
   let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
   let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
   let iconBtnBounds = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize)
-  if panel.hoverNewChat:
+  let headerTextY = bounds.y + (HeaderHeight - fm.lineHeight) div 2
+  let titleFont = styledFont(font, {FontStyle.bold})
+  let titleText = "AI Chat"
+  let titleW = titleFont.measureText(titleText).w
+  discard titleFont.drawText(bounds.x + 12, headerTextY, titleText, textC,
+                             color(0, 0, 0, 0))
+  if panel.subtitle.len > 0:
+    let subtitleRight = iconBtnX - 8
+    let subtitleMaxW = subtitleRight - (bounds.x + 12 + titleW + 16)
+    if subtitleMaxW > 0:
+      let subtitle = truncateToWidth(panel.subtitle, font, subtitleMaxW)
+      if subtitle.len > 0:
+        let subtitleW = font.measureText(subtitle).w
+        discard font.drawText(subtitleRight - subtitleW, headerTextY,
+                              subtitle, textMuted, color(0, 0, 0, 0))
+
+  # Header buttons
+  # Agent menu icon button (soft hover fill, consistent with other icon buttons)
+  if panel.hoverAgentMenu:
     fillRect(iconBtnBounds, bgHover)
   drawIconCentered(iiAdd, iconBtnBounds)
 
@@ -1031,9 +1050,11 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
 
   restoreState()
 
-  # Input area
+  # Input area: keep the area on the panel surface and inset the text field
+  # (filled with headerBg below) so the composer edge reads without relying on
+  # a 1px border alone.
   let inputY = bounds.y + bounds.h - InputHeight
-  fillRect(rect(bounds.x, inputY, bounds.w, InputHeight), headerBg)
+  fillRect(rect(bounds.x, inputY, bounds.w, InputHeight), bg)
   fillRect(rect(bounds.x, inputY, bounds.w, 1), borderC)
 
   # Model selector dropdown above input box (built-in agent only)
@@ -1052,7 +1073,7 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
       else: currentTheme.getColor(tcSuccess)
 
     # Background: subtle hover fill makes the control feel interactive
-    let btnBg = if panel.hoverModelMenu: currentTheme.getColor(tcSurfaceHover) else: bg
+    let btnBg = if panel.hoverModelMenu: currentTheme.getColor(tcSurfaceHover) else: headerBg
     fillRect(modelBtnBounds, btnBg)
     # Border: accent on hover, normal border otherwise
     let modelBtnBorderC = if panel.hoverModelMenu: accentC else: borderC
@@ -1083,7 +1104,7 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
     let toggleH = ToolbarHeight - 2
     let toggleX = modelBtnBounds.x + modelBtnBounds.w + 8
     let toggleBounds = rect(toggleX, toolbarY, toggleW, toggleH)
-    let toggleBg = if panel.hoverPlanMode: currentTheme.getColor(tcSurfaceHover) else: bg
+    let toggleBg = if panel.hoverPlanMode: currentTheme.getColor(tcSurfaceHover) else: headerBg
     fillRect(toggleBounds, toggleBg)
     # Active side highlight (neutral surface, not the blue accent)
     let halfW = toggleW div 2
@@ -1116,7 +1137,7 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
     if panel.showVariants:
       let varX = toggleBounds.x + toggleW + 8
       let varBounds = rect(varX, toolbarY, VariantsButtonWidth, toggleH)
-      let varBg = if panel.hoverVariants: currentTheme.getColor(tcSurfaceHover) else: bg
+      let varBg = if panel.hoverVariants: currentTheme.getColor(tcSurfaceHover) else: headerBg
       fillRect(varBounds, varBg)
       let varBorderC = if panel.hoverVariants: accentC else: borderC
       fillRect(rect(varBounds.x, varBounds.y, varBounds.w, 1), varBorderC)
@@ -1183,9 +1204,9 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   let sendBtnX = inputBounds.x + inputBounds.w - sendBtnSize - 4
   let sendBtnY = inputBounds.y + inputBounds.h - sendBtnSize - 4
   let sendBtnBounds = rect(sendBtnX, sendBtnY, sendBtnSize, sendBtnSize)
-  let sendBtnBg = if panel.hoverStop: currentTheme.getColor(tcSurfaceHover) else: currentTheme.getColor(tcSurface)
+  let sendBtnBg = if panel.hoverSendButton: currentTheme.getColor(tcSurfaceHover) else: currentTheme.getColor(tcSurface)
   fillRect(sendBtnBounds, sendBtnBg)
-  let sendBtnBorderC = if panel.hoverStop: currentTheme.getColor(tcTextSecondary) else: currentTheme.getColor(tcTextDisabled)
+  let sendBtnBorderC = if panel.hoverSendButton: currentTheme.getColor(tcTextSecondary) else: currentTheme.getColor(tcTextDisabled)
   fillRect(rect(sendBtnBounds.x, sendBtnBounds.y, sendBtnBounds.w, 1), sendBtnBorderC)
   fillRect(rect(sendBtnBounds.x, sendBtnBounds.y + sendBtnBounds.h - 1, sendBtnBounds.w, 1), sendBtnBorderC)
   fillRect(rect(sendBtnBounds.x, sendBtnBounds.y, 1, sendBtnBounds.h), sendBtnBorderC)
