@@ -167,7 +167,7 @@ proc rightSectionIndexAt(app: App, statusBounds: coords.Rect, px, py: int): int 
     let sectionW = app.statusBar.rightSectionWidth(font, i)
     sectionWidths.add(sectionW)
     rightWidth += sectionW
-  var x = statusBounds.x + statusBounds.w - rightWidth + SectionPadding
+  var x = statusBounds.x + statusBounds.w - rightWidth
   for i, w in sectionWidths:
     if px >= x and px < x + w:
       return i
@@ -183,7 +183,7 @@ proc sectionBoundsAtIndex(app: App, statusBounds: coords.Rect, idx: int): coords
   var rightWidth = 0
   for i in 0 ..< app.statusBar.rightSections.len:
     rightWidth += app.statusBar.rightSectionWidth(font, i)
-  var x = statusBounds.x + statusBounds.w - rightWidth + SectionPadding
+  var x = statusBounds.x + statusBounds.w - rightWidth
   for i in 0 ..< app.statusBar.rightSections.len:
     let w = app.statusBar.rightSectionWidth(font, i)
     if i == idx:

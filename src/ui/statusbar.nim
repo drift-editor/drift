@@ -91,7 +91,7 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
     rightWidth += sectionW
 
   bar.rightSectionBounds = newSeq[Rect](bar.rightSections.len)
-  x = bounds.x + bounds.w - rightWidth + SectionPadding
+  x = bounds.x + bounds.w - rightWidth
   for i, text in bar.rightSections:
     let sectionW = sectionWidths[i]
     let isHovered = i == bar.hoverRightIndex
@@ -102,23 +102,25 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
 
     # Hover / active background pill
     if isHovered or isActive:
-      let pad = if compact or isActive: 4 else: 2
+      let padX = if compact: 8 elif isActive: 4 else: 2
+      let padY = if compact or isActive: 4 else: 2
       let pillAlpha = if isActive: 40 else: 25
       var pillColor = hoverBg
       if isActive:
         pillColor = color(accentC.r, accentC.g, accentC.b, uint8(pillAlpha))
       else:
         pillColor = color(hoverBg.r, hoverBg.g, hoverBg.b, uint8(pillAlpha))
-      fillRect(rect(x + pad, bounds.y + pad, sectionW - pad * 2, StatusBarHeight - pad * 2), pillColor)
+      fillRect(rect(x + padX, bounds.y + padY,
+                    sectionW - padX * 2, StatusBarHeight - padY * 2), pillColor)
 
     if compact:
       drawIcon(icon, x + (sectionW - 16) div 2, iconY)
     else:
-      let iconX = x
+      let iconX = x + SectionPadding
       if icon != iiNone:
         drawIcon(icon, iconX, iconY)
 
-      let textX = if icon != iiNone: x + 16 + 4 else: x
+      let textX = if icon != iiNone: iconX + 16 + 4 else: iconX
       let textColor = if isActive:
         accentC
       elif i < bar.rightColors.len and bar.rightColors[i] != color(0, 0, 0, 0):
@@ -133,4 +135,4 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
     bar.rightSectionBounds[i] = rect(x, bounds.y, sectionW, bounds.h)
     x += sectionW
     if i < bar.rightSections.len - 1:
-      fillRect(rect(x - SectionPadding, bounds.y + 4, 1, StatusBarHeight - 8), currentTheme.getColor(tcBorder))
+      fillRect(rect(x, bounds.y + 4, 1, StatusBarHeight - 8), currentTheme.getColor(tcBorder))

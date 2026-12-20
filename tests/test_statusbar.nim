@@ -98,6 +98,12 @@ compactBar.render(font, bounds)
 check(compactBar.rightSectionBounds.len == 2 and
       compactBar.rightSectionBounds[1].w == 16 + SectionPadding * 2,
       "compact section bounds match its hit-test width")
+let compactRight = compactBar.rightSectionBounds[1]
+check(compactRight.x + compactRight.w == bounds.x + bounds.w,
+      "rightmost compact section stays inside the status bar")
+check(compactRight.x + (compactRight.w - 16) div 2 + 16 <=
+      bounds.x + bounds.w - SectionPadding,
+      "compact terminal icon keeps a right edge margin inside the window")
 var drewEmptyCompactText = false
 for t in texts:
   if t.s.len == 0:
