@@ -16,8 +16,9 @@ import ../core/search_history
 import ../core/debug_types
 import ../core/recent_files
 import ../core/keybindings as kb
-import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, pane_tree, word_index]
+import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, indent, pane_tree, word_index]
 import ../utils/text
+import ../utils/encoding
 import ../utils/file_watcher
 import ../utils/file_search
 import ../utils/file

@@ -1,3 +1,19 @@
+proc gotoMatchingBracket*(app: App): bool =
+  ## Jump the active editor caret to the matching bracket or quote.
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return false
+  let b = app.buffers[app.currentBuffer]
+  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil):
+    return false
+  let text = b.ed.fullText()
+  let off = offsetAtLineCol(text, b.ed.currentLine, b.ed.currentCol)
+  let pair = findMatchingBracketPair(text, off)
+  if pair.match < 0:
+    return false
+  app.buffers[app.currentBuffer].ed.gotoOffset(pair.match)
+  app.updateStatus()
+  true
+
 proc handleEditorInput*(app: App; paneId: int; e: Event;
                         editorLayout: EditorLayout; focused: bool): bool =
   ## Route one input event to a normal (non-diff, non-image) editor pane.

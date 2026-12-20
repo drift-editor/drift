@@ -261,6 +261,121 @@ block:
   check(app.quitRequested, "discarding quit sets quitRequested")
   app.quitRequested = false
 
+# --- encoding reload/convert through app -----------------------------------
+block:
+  let tmpDir = getTempDir() / "drift_enc_app_test_" & $getTime().toUnix()
+  createDir(tmpDir)
+  let gbkPath = tmpDir / "gbk.txt"
+  const gbkBytes = "\xD6\xD0\xCE\xC4"  # 中文
+  writeFile(gbkPath, gbkBytes)
+  let gidx = app.openBuffer(gbkPath)
+  check(gidx >= 0, "openBuffer accepts GBK file")
+  check(app.buffers[gidx].ed.fullText == "中文", "GBK file auto-detected and decoded")
+  check(app.buffers[gidx].ed.encoding == "GBK", "GBK encoding shown")
+
+  check(app.reloadBufferWithEncoding(gidx, "Latin-1"), "explicit reload as Latin-1")
+  check(app.buffers[gidx].ed.fullText == "ÖÐÎÄ", "Latin-1 reload decodes raw bytes")
+  check(app.buffers[gidx].ed.encoding == "Latin-1", "reload updates encoding")
+  check(not app.reloadBufferWithEncoding(gidx, "UTF-8"),
+        "invalid explicit reload is rejected")
+  check(app.buffers[gidx].ed.encoding == "Latin-1" and
+        app.buffers[gidx].ed.fullText == "ÖÐÎÄ",
+        "failed reload leaves buffer untouched")
+  check(app.reloadBufferWithEncoding(gidx, "GBK"), "reload back to GBK")
+  check(app.buffers[gidx].ed.fullText == "中文", "GBK reload restores text")
+
+  check(not app.convertBufferEncoding(gidx, "Latin-1"),
+        "conversion with unmappable characters is rejected")
+  check(app.buffers[gidx].ed.encoding == "GBK" and
+        not app.buffers[gidx].ed.changed,
+        "failed conversion leaves encoding and dirty state unchanged")
+  check(app.convertBufferEncoding(gidx, "UTF-8"), "convert GBK buffer to UTF-8")
+  check(app.buffers[gidx].ed.encoding == "UTF-8" and
+        app.buffers[gidx].ed.changed, "conversion marks buffer dirty")
+  check(app.saveBuffer(gidx, silent = true), "save converted buffer")
+  check(readFile(gbkPath) == "中文", "save writes UTF-8 bytes after conversion")
+
+  let latinPath = tmpDir / "latin.txt"
+  writeFile(latinPath, "caf\xE9\n")
+  let lidx = app.openBuffer(latinPath)
+  check(lidx >= 0 and app.buffers[lidx].ed.fullText == "café\n",
+        "Latin-1 file opens with correct text")
+  check(app.buffers[lidx].ed.encoding == "Latin-1", "Latin-1 encoding shown")
+  removeDir(tmpDir)
+
+# --- bracket/quote matching and jump command --------------------------------
+block:
+  app.config.bracketHighlight = true
+  let idx = newEditor("\"hi\"")
+  app.buffers[idx].ed.gotoOffset(0)
+  app.updateBracketMatchMarkers()
+  var marks = app.bufferMarkers[idx].sources[msBracketMatch]
+  check(marks.len == 2 and marks[0].a == 0 and marks[1].a == 3,
+        "quote pair is highlighted")
+  let escapedIdx = newEditor("\"a\\\"b\"")
+  app.buffers[escapedIdx].ed.gotoOffset(0)
+  app.updateBracketMatchMarkers()
+  marks = app.bufferMarkers[escapedIdx].sources[msBracketMatch]
+  check(marks.len == 2 and marks[0].a == 0 and marks[1].a == 5,
+        "escaped quote does not break quote pairing")
+
+  let bracketIdx = newEditor("(a[b])")
+  app.buffers[bracketIdx].ed.gotoOffset(0)
+  check(app.commands.hasCommand("navigate.matchingBracket"),
+        "navigate.matchingBracket is registered")
+  app.commands.exec("navigate.matchingBracket")
+  check(app.buffers[bracketIdx].ed.cursor == 5,
+        "jump moves to matching closing bracket")
+  app.commands.exec("navigate.matchingBracket")
+  check(app.buffers[bracketIdx].ed.cursor == 0,
+        "jump moves back to matching opening bracket")
+  let quoteIdx = newEditor("\"abc\"")
+  app.buffers[quoteIdx].ed.gotoOffset(0)
+  app.commands.exec("navigate.matchingBracket")
+  check(app.buffers[quoteIdx].ed.cursor == 4, "jump works for quotes")
+  let unmatchedIdx = newEditor("(")
+  app.buffers[unmatchedIdx].ed.gotoOffset(0)
+  app.commands.exec("navigate.matchingBracket")
+  check(app.buffers[unmatchedIdx].ed.cursor == 0,
+        "unmatched bracket leaves cursor in place")
+
+# --- smart indent hook ------------------------------------------------------
+block:
+  check(computeDriftIndent(IndentContext(lineText: "if x:",
+    cursorOffset: 5, lang: langNim, tabSize: 2)) == "  ",
+    "Nim colon indents one level")
+  check(computeDriftIndent(IndentContext(lineText: "    if x:",
+    cursorOffset: 9, lang: langPython, tabSize: 4)) == "        ",
+    "Python keeps existing indent and adds one level")
+  check(computeDriftIndent(IndentContext(lineText: "    return x",
+    cursorOffset: 12, lang: langNim, tabSize: 4)) == "",
+    "return outdents one level in Nim/Python")
+  check(computeDriftIndent(IndentContext(lineText: "    break",
+    cursorOffset: 9, lang: langPython, tabSize: 4)) == "",
+    "break outdents one level in Python")
+  check(computeDriftIndent(IndentContext(lineText: "  if (x) {",
+    cursorOffset: 10, lang: langC, tabSize: 2)) == "    ",
+    "C brace indents one level")
+  check(computeDriftIndent(IndentContext(lineText: "plain",
+    cursorOffset: 5, lang: langNim, tabSize: 2)) == "",
+    "plain line keeps default indentation")
+
+  let tmpDir = getTempDir() / "drift_indent_hook_test_" & $getTime().toUnix()
+  createDir(tmpDir)
+  let path = tmpDir / "sample.txt"
+  writeFile(path, "if x:")
+  app.config.autoIndent = true
+  let idx = app.openBuffer(path)
+  check(idx >= 0 and app.buffers[idx].ed.indentHook != nil,
+        "opened editor buffer gets the drift indent hook")
+  app.buffers[idx].ed.lang = langNim
+  app.buffers[idx].ed.gotoPos(app.buffers[idx].ed.len)
+  discard app.handleEditorInput(app.activePaneId, keyEvent(KeyEnter),
+                                editorLayout, true)
+  check(app.buffers[idx].ed.fullText == "if x:\n  ",
+        "Enter uses the language-aware indent hook")
+  removeDir(tmpDir)
+
 # --- shortcut bindings actually dispatch -----------------------------------
 block:
   check(app.commands.keybindings.getOrDefault(({CtrlPressed}, KeyG)) == "navigate.gotoLine",

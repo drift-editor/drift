@@ -46,6 +46,7 @@ import uirelays/[coords, screen, input]
 import ./theme
 import ./langs/markdown
 import ../utils/image_data
+import ../utils/encoding
 import std/strutils
 import std/tables
 export theme
@@ -73,6 +74,16 @@ type
   RenderFlag* = enum
     rfMarkdownImages,   ## Render Markdown image lines: ![alt](path)
     rfColorLiterals     ## Draw color chips for #RGB/#RRGGBB/#RRGGBBAA
+
+  IndentContext* = object
+    lineText*: string      ## full text of the line Enter was pressed on
+    cursorOffset*: int     ## byte offset of the caret within lineText
+    lang*: SourceLanguage
+    tabSize*: int
+
+  IndentHook* = proc(ctx: IndentContext): string {.closure.}
+    ## Optional language-aware smart-indent hook. Returns the indentation
+    ## string for the new line; nil falls back to SynEdit's built-in rules.
 
 const
   Letters* = {'a'..'z', 'A'..'Z', '0'..'9', '_', '\128'..'\255'}
@@ -283,6 +294,7 @@ type
     # Text
     tabSize*: int
     smartIndent*: bool              ## whether Enter/Backspace apply language indent rules
+    indentHook*: IndentHook         ## optional language-specific indent provider
     eol*: string                    ## line ending written on save ("\L", "\C\L" or "\C")
     encoding*: string               ## detected encoding, restored on save
     lang*: SourceLanguage
@@ -2065,62 +2077,92 @@ proc resetSeats(s: var SynEdit) =
 # Bracket matching
 # ---------------------------------------------------------------------------
 
+proc findClosingBracket(s: SynEdit; start: int; openCh, closeCh: char): int =
+  var i = start + 1
+  var depth = 0
+  while i < s.len:
+    if s[i] == closeCh:
+      if depth == 0: return i
+      dec depth
+    elif s[i] == openCh:
+      inc depth
+    inc i
+  -1
+
+proc findOpeningBracket(s: SynEdit; start: int; openCh, closeCh: char): int =
+  var i = start - 1
+  var depth = 0
+  while i >= 0:
+    if s[i] == openCh:
+      if depth == 0: return i
+      dec depth
+    elif s[i] == closeCh:
+      inc depth
+    dec i
+  -1
+
+proc findQuotePair(s: SynEdit; pos: int): tuple[a, b: int] =
+  ## Pair symmetric quotes on the same line, ignoring escaped quotes.
+  if pos < 0 or pos >= s.len: return (-1, -1)
+  let quote = s[pos]
+  if quote notin {'"', '\'', '`'}: return (-1, -1)
+  var lineStart = pos
+  while lineStart > 0 and s[lineStart - 1] != '\L': dec lineStart
+  var lineEnd = pos
+  while lineEnd < s.len and s[lineEnd] != '\L': inc lineEnd
+  var quotes: seq[int] = @[]
+  var i = lineStart
+  while i < lineEnd:
+    if s[i] == quote:
+      var backslashes = 0
+      var j = i - 1
+      while j >= lineStart and s[j] == '\\':
+        inc backslashes
+        dec j
+      if backslashes mod 2 == 0:
+        quotes.add i
+    inc i
+  var idx = -1
+  for k, qpos in quotes:
+    if qpos == pos:
+      idx = k
+      break
+  if idx < 0: return (-1, -1)
+  let otherIdx = if idx mod 2 == 0: idx + 1 else: idx - 1
+  if otherIdx < 0 or otherIdx >= quotes.len: return (-1, -1)
+  (pos, quotes[otherIdx])
+
 proc cursorMoved(s: var SynEdit) =
   const brackets = {'(', '{', '[', ']', '}', ')'}
+  const quotes = {'"', '\'', '`'}
   s.followCaret = true
   s.bracketA = -1
   s.bracketB = -1
-  if s[s.cursor] notin brackets: return
-  case s[s.cursor]
-  of '(':
-    var i = s.cursor.int + 1; var counter = 0
-    while i < s.len:
-      if s[i] == ')':
-        if counter <= 0: s.bracketA = i; s.bracketB = i; break
-        dec counter
-      elif s[i] == '(': inc counter
-      inc i
-  of '[':
-    var i = s.cursor.int + 1; var counter = 0
-    while i < s.len:
-      if s[i] == ']':
-        if counter <= 0: s.bracketA = i; s.bracketB = i; break
-        dec counter
-      elif s[i] == '[': inc counter
-      inc i
-  of '{':
-    var i = s.cursor.int + 1; var counter = 0
-    while i < s.len:
-      if s[i] == '}':
-        if counter <= 0: s.bracketA = i; s.bracketB = i; break
-        dec counter
-      elif s[i] == '{': inc counter
-      inc i
-  of ')':
-    var i = s.cursor.int - 1; var counter = 0
-    while i >= 0:
-      if s[i] == '(':
-        if counter <= 0: s.bracketA = i; s.bracketB = i; break
-        dec counter
-      elif s[i] == ')': inc counter
-      dec i
-  of ']':
-    var i = s.cursor.int - 1; var counter = 0
-    while i >= 0:
-      if s[i] == '[':
-        if counter <= 0: s.bracketA = i; s.bracketB = i; break
-        dec counter
-      elif s[i] == ']': inc counter
-      dec i
-  of '}':
-    var i = s.cursor.int - 1; var counter = 0
-    while i >= 0:
-      if s[i] == '{':
-        if counter <= 0: s.bracketA = i; s.bracketB = i; break
-        dec counter
-      elif s[i] == '}': inc counter
-      dec i
+  var pos = -1
+  if s.cursor.int < s.len and s[s.cursor] in (brackets + quotes):
+    pos = s.cursor.int
+  elif s.cursor.int > 0 and s[s.cursor.int - 1] in (brackets + quotes):
+    pos = s.cursor.int - 1
+  if pos < 0: return
+  let ch = s[pos]
+  if ch in quotes:
+    let pair = s.findQuotePair(pos)
+    if pair.a >= 0:
+      s.bracketA = pair.a
+      s.bracketB = pair.b
+    return
+  var match = -1
+  case ch
+  of '(': match = s.findClosingBracket(pos, '(', ')')
+  of '[': match = s.findClosingBracket(pos, '[', ']')
+  of '{': match = s.findClosingBracket(pos, '{', '}')
+  of ')': match = s.findOpeningBracket(pos, '(', ')')
+  of ']': match = s.findOpeningBracket(pos, '[', ']')
+  of '}': match = s.findOpeningBracket(pos, '{', '}')
   else: discard
+  if match >= 0:
+    s.bracketA = pos
+    s.bracketB = match
 
 # ---------------------------------------------------------------------------
 # Scroll
@@ -2349,6 +2391,17 @@ proc gotoPos*(s: var SynEdit; pos: int) =
     discard "still in view"
   else:
     s.setFirstLine(s.currentLine.int - (s.span div 2))
+
+proc gotoOffset*(s: var SynEdit; pos: int) =
+  ## Move the caret to a byte offset, refreshing column, selection, and
+  ## bracket-match state (unlike raw gotoPos).
+  s.selected.b = -1
+  s.gotoPos(pos)
+  s.desiredCol = s.getColumn().Natural
+  s.setCurrentLine()
+  s.bracketA = -1
+  s.bracketB = -1
+  s.cursorMoved()
 
 proc applyUndo(s: var SynEdit; a: Action) =
   let oldCursor = s.cursor
@@ -2731,6 +2784,12 @@ proc deletePair*(s: var SynEdit): bool =
   true
 
 proc insertEnter(s: var SynEdit; smartIndent = true) =
+  var lineStart = s.cursor.int
+  while lineStart > 0 and s[lineStart - 1] != '\L': dec lineStart
+  var lineEnd = s.cursor.int
+  while lineEnd < s.len and s[lineEnd] != '\L': inc lineEnd
+  var lineText = ""
+  for j in lineStart ..< lineEnd: lineText.add s[j]
   var i = s.cursor.int
   var inComment = false
   while i >= 1:
@@ -2741,15 +2800,21 @@ proc insertEnter(s: var SynEdit; smartIndent = true) =
     dec i
   var toInsert = "\L"
   if smartIndent:
-    while true:
-      let c = s[i]
-      if c == ' ' or c == '\t': toInsert.add c
-      else: break
-      inc i
-    var last = s.cursor.int - 1
-    while last > 0 and s[last] == ' ': dec last
-    if last >= 0 and s[last] in additionalIndentChars[s.lang] and not inComment:
-      for j in 1..s.tabSize: toInsert.add ' '
+    if s.indentHook != nil:
+      let ctx = IndentContext(lineText: lineText,
+                              cursorOffset: s.cursor.int - lineStart,
+                              lang: s.lang, tabSize: s.tabSize)
+      toInsert.add s.indentHook(ctx)
+    else:
+      while true:
+        let c = s[i]
+        if c == ' ' or c == '\t': toInsert.add c
+        else: break
+        inc i
+      var last = s.cursor.int - 1
+      while last > 0 and s[last] == ' ': dec last
+      if last >= 0 and s[last] in additionalIndentChars[s.lang] and not inComment:
+        for j in 1..s.tabSize: toInsert.add ' '
   inc s.version
   s.removeSelectedText()
   s.insertNoSelect(toInsert, singleUndoOp = true)
@@ -3203,138 +3268,36 @@ proc setText*(s: var SynEdit; text: string) =
   s.highlightEverything()
   s.changed = false
 
-proc isBinary(text: string): bool =
-  let check = min(text.len, 8192)
-  for i in 0 ..< check:
-    if text[i] == '\0': return true
-
-proc addUtf8Rune(dst: var string; cp: uint32) =
-  if cp <= 0x7F'u32:
-    dst.add chr(cp)
-  elif cp <= 0x7FF'u32:
-    dst.add chr(0xC0'u32 or (cp shr 6))
-    dst.add chr(0x80'u32 or (cp and 0x3F'u32))
-  elif cp <= 0xFFFF'u32:
-    dst.add chr(0xE0'u32 or (cp shr 12))
-    dst.add chr(0x80'u32 or ((cp shr 6) and 0x3F'u32))
-    dst.add chr(0x80'u32 or (cp and 0x3F'u32))
-  else:
-    dst.add chr(0xF0'u32 or (cp shr 18))
-    dst.add chr(0x80'u32 or ((cp shr 12) and 0x3F'u32))
-    dst.add chr(0x80'u32 or ((cp shr 6) and 0x3F'u32))
-    dst.add chr(0x80'u32 or (cp and 0x3F'u32))
-
-proc decodeUtf16(raw: string; littleEndian: bool; start: int): string =
-  result = newStringOfCap(raw.len)
-  var i = start
-  template unitAt(pos: int): uint16 =
-    if littleEndian:
-      uint16(ord(raw[pos])) or (uint16(ord(raw[pos + 1])) shl 8)
-    else:
-      (uint16(ord(raw[pos])) shl 8) or uint16(ord(raw[pos + 1]))
-  while i + 1 < raw.len:
-    let u = unitAt(i)
-    i += 2
-    var cp: uint32
-    if u >= 0xD800'u16 and u <= 0xDBFF'u16:
-      if i + 1 < raw.len:
-        let u2 = unitAt(i)
-        if u2 >= 0xDC00'u16 and u2 <= 0xDFFF'u16:
-          cp = 0x10000'u32 + ((uint32(u - 0xD800'u16)) shl 10) +
-               uint32(u2 - 0xDC00'u16)
-          i += 2
-        else:
-          cp = 0xFFFD'u32
-      else:
-        cp = 0xFFFD'u32
-    elif u >= 0xDC00'u16 and u <= 0xDFFF'u16:
-      cp = 0xFFFD'u32
-    else:
-      cp = uint32(u)
-    addUtf8Rune(result, cp)
-  if i < raw.len:
-    addUtf8Rune(result, 0xFFFD'u32)
-
-proc encodeUtf16(text: string; littleEndian: bool): string =
-  result = newStringOfCap(text.len * 2)
-  template addUnit(u: uint16) =
-    if littleEndian:
-      result.add chr(u and 0xFF'u16)
-      result.add chr(u shr 8)
-    else:
-      result.add chr(u shr 8)
-      result.add chr(u and 0xFF'u16)
-  var i = 0
-  while i < text.len:
-    let b0 = ord(text[i])
-    var cp: uint32
-    var step = 1
-    if b0 < 0x80:
-      cp = uint32(b0)
-    elif (b0 and 0xE0) == 0xC0 and i + 1 < text.len and
-         (ord(text[i + 1]) and 0xC0) == 0x80:
-      cp = (uint32(b0 and 0x1F) shl 6) or uint32(ord(text[i + 1]) and 0x3F)
-      step = 2
-    elif (b0 and 0xF0) == 0xE0 and i + 2 < text.len and
-         (ord(text[i + 1]) and 0xC0) == 0x80 and
-         (ord(text[i + 2]) and 0xC0) == 0x80:
-      cp = (uint32(b0 and 0x0F) shl 12) or
-           (uint32(ord(text[i + 1]) and 0x3F) shl 6) or
-           uint32(ord(text[i + 2]) and 0x3F)
-      step = 3
-    elif (b0 and 0xF8) == 0xF0 and i + 3 < text.len and
-         (ord(text[i + 1]) and 0xC0) == 0x80 and
-         (ord(text[i + 2]) and 0xC0) == 0x80 and
-         (ord(text[i + 3]) and 0xC0) == 0x80:
-      cp = (uint32(b0 and 0x07) shl 18) or
-           (uint32(ord(text[i + 1]) and 0x3F) shl 12) or
-           (uint32(ord(text[i + 2]) and 0x3F) shl 6) or
-           uint32(ord(text[i + 3]) and 0x3F)
-      step = 4
-    else:
-      cp = 0xFFFD'u32
-    i += step
-    if cp >= 0xD800'u32 and cp <= 0xDFFF'u32:
-      cp = 0xFFFD'u32
-    if cp > 0xFFFF'u32:
-      let v = cp - 0x10000'u32
-      addUnit(uint16(0xD800'u32 + (v shr 10)))
-      addUnit(uint16(0xDC00'u32 + (v and 0x3FF'u32)))
-    else:
-      addUnit(uint16(cp))
-
 proc decodeFileText*(raw: string): tuple[text, encoding: string, binary: bool] =
-  ## Decode raw file bytes into the editor's UTF-8 text and remember how to
-  ## encode them back on save. UTF-8/UTF-16 BOMs are stripped from the text.
-  if raw.len >= 3 and ord(raw[0]) == 0xEF and ord(raw[1]) == 0xBB and
-     ord(raw[2]) == 0xBF:
-    let text = raw[3 .. ^1]
-    return (text, "UTF-8 BOM", text.isBinary)
-  if raw.len >= 2 and ord(raw[0]) == 0xFF and ord(raw[1]) == 0xFE:
-    let text = decodeUtf16(raw, littleEndian = true, start = 2)
-    return (text, "UTF-16 LE", text.isBinary)
-  if raw.len >= 2 and ord(raw[0]) == 0xFE and ord(raw[1]) == 0xFF:
-    let text = decodeUtf16(raw, littleEndian = false, start = 2)
-    return (text, "UTF-16 BE", text.isBinary)
-  (raw, "UTF-8", raw.isBinary)
+  ## Backwards-compatible auto-detection wrapper.
+  let decoded = decodeFileBytes(raw, "auto")
+  (decoded.text, decoded.encoding, decoded.binary)
 
 proc loadFromFile*(s: var SynEdit; filename: string) =
-  let decoded = decodeFileText(readFile(filename))
+  let decoded = decodeFileBytes(readFile(filename), "auto")
+  if decoded.error.len > 0:
+    raise newException(ValueError, decoded.error)
   if decoded.binary: return
   s.setText(decoded.text)
   s.encoding = decoded.encoding
 
 proc saveToFile*(s: var SynEdit; filename: string) =
-  var text = s.fullText
-  if s.eol != "\L":
-    text = text.replace("\L", s.eol)
-  let bytes = case s.encoding
-    of "UTF-8 BOM": "\xEF\xBB\xBF" & text
-    of "UTF-16 LE": "\xFF\xFE" & encodeUtf16(text, littleEndian = true)
-    of "UTF-16 BE": "\xFE\xFF" & encodeUtf16(text, littleEndian = false)
-    else: text
-  writeFile(filename, bytes)
+  let encoded = encodeTextBytes(s.fullText, s.encoding, s.eol)
+  if encoded.error.len > 0:
+    raise newException(ValueError, encoded.error)
+  writeFile(filename, encoded.data)
   s.changed = false
+
+proc convertEncoding*(s: var SynEdit; encoding: string): string =
+  ## Validate and switch the buffer's save encoding. Returns "" on success or
+  ## an actionable error message; the buffer is left untouched on failure.
+  let norm = normalizeEncodingName(encoding)
+  let encoded = encodeTextBytes(s.fullText, norm, s.eol)
+  if encoded.error.len > 0:
+    return encoded.error
+  s.encoding = norm
+  s.changed = true
+  ""
 
 proc appendOutput*(s: var SynEdit; text: string; highlight = true) =
   ## Append text and mark everything as read-only up to the end.

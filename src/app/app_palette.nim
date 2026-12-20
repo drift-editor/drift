@@ -271,6 +271,8 @@ template registerPaletteCommands*(app: untyped): untyped =
         app.buffers[app.currentBuffer].ed.gotoLine(lineNum, 0)
       except ValueError:
         discard)
+  app.commandPalette.registerCommand("navigate.matchingBracket", "Go to Matching Bracket", "Jump to the matching bracket or quote", ccView, "Ctrl+Shift+/",
+    proc() = discard app.gotoMatchingBracket())
   app.commandPalette.registerCommand("palette.show", "Command Palette", "Show command palette", ccView, "Ctrl+Shift+P",
     proc() =
       app.commandPalette.switchToCommandMode()

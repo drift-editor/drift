@@ -267,11 +267,13 @@ proc openBuffer(app: App, path: string): int =
   ed.lang = fileExtToLanguage(path.splitFile.ext)
   ed.tabSize = app.config.tabSize
   ed.smartIndent = app.config.autoIndent
+  ed.indentHook = driftIndentHook
   if fileExists(path):
     try:
       ed.loadFromFile(path)
     except CatchableError as err:
       discard app.notificationManager.error("Failed to load " & path.extractFilename & ": " & err.msg)
+      return -1
   result = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: path,
     isPinned: path in app.config.pinnedTabs))
   if path.len > 0:
@@ -299,6 +301,7 @@ proc newBuffer(app: App) =
   ed.lang = langNim
   ed.tabSize = app.config.tabSize
   ed.smartIndent = app.config.autoIndent
+  ed.indentHook = driftIndentHook
   let idx = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: "", isImage: false))
   app.switchBuffer(idx)
   app.buffers[idx].lastSaveTick = getTicks()
@@ -320,13 +323,13 @@ proc saveAsDialog*(app: App) =
   let res = show(di)
   if res.isNone: return
   let path = res.get()
-  app.buffers[app.currentBuffer].documentId = app.buffers[app.currentBuffer].id
-  app.buffers[app.currentBuffer].path = path
   try:
     app.buffers[app.currentBuffer].ed.saveToFile(path)
   except CatchableError as err:
     discard app.notificationManager.error("Failed to save " & path.extractFilename & ": " & err.msg)
     return
+  app.buffers[app.currentBuffer].documentId = app.buffers[app.currentBuffer].id
+  app.buffers[app.currentBuffer].path = path
   discard app.notificationManager.success("Saved " & path.extractFilename)
   app.markGitPanelDirty()
   app.lastDiffLines[app.currentBuffer] = getDiffLines(path)

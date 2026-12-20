@@ -33,15 +33,51 @@ proc lspServerForLanguage(app: App, lang: string): string =
 
 
 
-proc findMatchingBracket(text: string; startOff: int): int =
-  ## Return the byte offset of the bracket matching the one at or before startOff,
-  ## or -1 if not found.
+proc findMatchingBracketPair*(text: string; startOff: int):
+                              tuple[at, match: int] =
+  ## Find the bracket/quote pair at or immediately before `startOff`.
+  ## Returns (at, match), or (-1, -1) when there is no matching pair.
+  result = (-1, -1)
   if text.len == 0:
-    return -1
-  var off = startOff
-  if off >= text.len:
-    off = text.len - 1
-  var ch = text[off]
+    return
+  var off = clamp(startOff, 0, text.len)
+  const brackets = {'(', ')', '[', ']', '{', '}'}
+  const quotes = {'"', '\'', '`'}
+  var pos = -1
+  if off < text.len and text[off] in (brackets + quotes):
+    pos = off
+  elif off > 0 and text[off - 1] in (brackets + quotes):
+    pos = off - 1
+  if pos < 0:
+    return
+  let ch = text[pos]
+  if ch in quotes:
+    var lineStart = pos
+    while lineStart > 0 and text[lineStart - 1] != '\L': dec lineStart
+    var lineEnd = pos
+    while lineEnd < text.len and text[lineEnd] != '\L': inc lineEnd
+    var positions: seq[int] = @[]
+    var i = lineStart
+    while i < lineEnd:
+      if text[i] == ch:
+        var backslashes = 0
+        var j = i - 1
+        while j >= lineStart and text[j] == '\\':
+          inc backslashes
+          dec j
+        if backslashes mod 2 == 0:
+          positions.add i
+      inc i
+    var idx = -1
+    for k, qpos in positions:
+      if qpos == pos:
+        idx = k
+        break
+    if idx < 0: return
+    let other = if idx mod 2 == 0: idx + 1 else: idx - 1
+    if other >= 0 and other < positions.len:
+      result = (pos, positions[other])
+    return
   let openToClose = {'(': ')', '[': ']', '{': '}'}.toTable()
   let closeToOpen = {')': '(', ']': '[', '}': '{'}.toTable()
   var targetOpen = '\x00'
@@ -52,32 +88,34 @@ proc findMatchingBracket(text: string; startOff: int): int =
   elif ch in closeToOpen:
     targetOpen = closeToOpen[ch]
     direction = -1
-  else:
-    if off > 0:
-      dec off
-      ch = text[off]
-      if ch in openToClose:
-        targetOpen = ch
-        direction = 1
-      elif ch in closeToOpen:
-        targetOpen = closeToOpen[ch]
-        direction = -1
   if direction == 0:
-    return -1
-  let targetClose = if direction == 1: openToClose[targetOpen] else: ch
-  if targetOpen == '\x00': return -1
+    return
   var depth = 1
-  var i = off + direction
+  var i = pos + direction
   while i >= 0 and i < text.len:
     let c = text[i]
-    if c == targetOpen:
-      inc depth
-    elif c == targetClose:
-      dec depth
-      if depth == 0:
-        return i
+    if direction == 1:
+      let targetClose = openToClose[targetOpen]
+      if c == targetOpen:
+        inc depth
+      elif c == targetClose:
+        dec depth
+        if depth == 0:
+          result = (pos, i)
+          return
+    else:
+      if c == ch:
+        inc depth
+      elif c == targetOpen:
+        dec depth
+        if depth == 0:
+          result = (pos, i)
+          return
     i += direction
-  return -1
+
+proc findMatchingBracket(text: string; startOff: int): int =
+  let pair = findMatchingBracketPair(text, startOff)
+  if pair.at >= 0: pair.match else: -1
 
 
 
@@ -110,13 +148,15 @@ proc updateBracketMatchMarkers(app: App) =
       applyMarkers(app.buffers[app.lastBracketBuffer].ed, app.bufferMarkers[app.lastBracketBuffer])
 
     var markers: seq[tuple[a, b: int, color: uirelays.Color]] = @[]
-    let matchOff = findMatchingBracket(text, off)
-    if matchOff >= 0:
+    let pair = findMatchingBracketPair(text, off)
+    if pair.match >= 0:
       let accent = currentTheme.getColor(tcAccent)
-      markers.add((off, off + 1, accent))
-      markers.add((matchOff, matchOff + 1, accent))
+      markers.add((pair.at, pair.at + 1, accent))
+      markers.add((pair.match, pair.match + 1, accent))
     app.bufferMarkers[app.currentBuffer].setMarkers(msBracketMatch, markers)
     applyMarkers(app.buffers[app.currentBuffer].ed, app.bufferMarkers[app.currentBuffer])
     app.lastBracketBuffer = app.currentBuffer
     app.lastBracketCursorOff = off
+
+
 

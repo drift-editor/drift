@@ -359,26 +359,15 @@ template buildEditorRoot*(app, layout): Node =
           app.buffers[app.currentBuffer].ed.encoding
         else:
           "UTF-8"
-        app.contextMenu.addItem("enc_utf8", currentEncoding & " (current)", proc() = discard)
-        app.contextMenu.addItem("enc_latin1", "Re-open as Latin-1", proc() =
-          if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-            let path = app.buffers[app.currentBuffer].path
-            if path.len > 0 and fileExists(path):
-              try:
-                let raw = readFile(path)
-                var converted = newStringOfCap(raw.len * 2)
-                for c in raw:
-                  let b = ord(c)
-                  if b < 128:
-                    converted.add(c)
-                  else:
-                    # Encode Latin-1 byte as UTF-8 two-byte sequence
-                    converted.add(chr(0xC0 or (b shr 6)))
-                    converted.add(chr(0x80 or (b and 0x3F)))
-                app.buffers[app.currentBuffer].ed.setText(converted)
-                discard app.notificationManager.info("Re-opened as Latin-1")
-              except CatchableError as ex:
-                discard app.notificationManager.error("Failed to re-open: " & ex.msg))
+        app.contextMenu.addItem("enc_current", currentEncoding & " (current)", proc() = discard)
+        app.contextMenu.addSeparator()
+        for enc in SupportedEncodings:
+          app.contextMenu.addItem("enc_reopen_" & enc, "Re-open as " & enc,
+                                  app.makeReopenEncodingAction(enc))
+        app.contextMenu.addSeparator()
+        for enc in SupportedEncodings:
+          app.contextMenu.addItem("enc_convert_" & enc, "Convert to " & enc,
+                                  app.makeConvertEncodingAction(enc))
         app.contextMenu.showAt(anchor.x, anchor.y - app.contextMenu.bounds.h, app.width, app.height)
         true
       statusNode.addChild(encNode)

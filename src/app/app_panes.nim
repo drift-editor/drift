@@ -268,6 +268,96 @@ proc copyTextPreservingView(app: App; targetIdx: int; text: string; changed: boo
     app.updateTitle()
     app.updateStatus()
 
+proc reloadBufferWithEncoding*(app: App; idx: int; encoding: string): bool =
+  ## Re-open a buffer from disk using an explicitly selected encoding.
+  ## On failure the buffer and file are left untouched and an actionable
+  ## error notification is shown.
+  if idx < 0 or idx >= app.buffers.len:
+    return false
+  let b = app.buffers[idx]
+  if b.isImage or b.diffPath.len > 0:
+    return false
+  if b.path.len == 0 or not fileExists(b.path):
+    if app.notificationManager != nil:
+      discard app.notificationManager.error("Cannot re-open: file is not on disk")
+    return false
+  var raw = ""
+  try:
+    raw = readFile(b.path)
+  except IOError as err:
+    if app.notificationManager != nil:
+      discard app.notificationManager.error("Failed to read " & b.path.extractFilename & ": " & err.msg)
+    return false
+  let decoded = decodeFileBytes(raw, encoding)
+  if decoded.error.len > 0:
+    if app.notificationManager != nil:
+      discard app.notificationManager.error(
+        "Cannot re-open as " & normalizeEncodingName(encoding) & ": " & decoded.error)
+    return false
+  if decoded.binary:
+    if app.notificationManager != nil:
+      discard app.notificationManager.error(
+        "Cannot re-open as " & normalizeEncodingName(encoding) & ": file appears to be binary")
+    return false
+  app.copyTextPreservingView(idx, decoded.text, false, "", decoded.encoding)
+  app.buffers[idx].lastSaveTick = getTicks()
+  app.buffers[idx].lastChanged = false
+  app.lastDiffLines[idx] = getDiffLines(b.path)
+  app.externalChangeSuppressed.incl(b.path)
+  app.updateBufferTab(idx)
+  if idx == app.currentBuffer:
+    app.updateTitle()
+    app.updateStatus()
+  if app.notificationManager != nil:
+    discard app.notificationManager.info("Re-opened as " & decoded.encoding)
+  true
+
+proc convertBufferEncoding*(app: App; idx: int; encoding: string): bool =
+  ## Validate that the buffer can be saved in `encoding`, then switch its
+  ## save encoding. The change is marked dirty; saving applies the conversion.
+  if idx < 0 or idx >= app.buffers.len:
+    return false
+  let target = normalizeEncodingName(encoding)
+  if not isSupportedEncoding(target):
+    if app.notificationManager != nil:
+      discard app.notificationManager.error("Unsupported encoding: " & encoding)
+    return false
+  let ed = addr app.buffers[idx].ed
+  if app.buffers[idx].isImage or app.buffers[idx].diffPath.len > 0:
+    return false
+  if target == ed[].encoding:
+    if app.notificationManager != nil:
+      discard app.notificationManager.info("Already " & target)
+    return true
+  let encoded = encodeTextBytes(ed[].fullText, target, ed[].eol)
+  if encoded.error.len > 0:
+    if app.notificationManager != nil:
+      discard app.notificationManager.error("Cannot convert to " & target & ": " & encoded.error)
+    return false
+  let docId = app.buffers[idx].documentId
+  for i in 0 ..< app.buffers.len:
+    if app.buffers[i].documentId == docId and not app.buffers[i].isImage:
+      app.buffers[i].ed.encoding = target
+      app.buffers[i].ed.markChanged()
+      app.buffers[i].lastChanged = true
+      app.updateBufferTab(i)
+  if idx == app.currentBuffer:
+    app.updateTitle()
+    app.updateStatus()
+  if app.notificationManager != nil:
+    discard app.notificationManager.info("Converted to " & target & " (save to apply)")
+  true
+
+proc makeReopenEncodingAction*(app: App; encoding: string): proc() =
+  result = proc() =
+    if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+      discard app.reloadBufferWithEncoding(app.currentBuffer, encoding)
+
+proc makeConvertEncodingAction*(app: App; encoding: string): proc() =
+  result = proc() =
+    if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+      discard app.convertBufferEncoding(app.currentBuffer, encoding)
+
 proc reloadBufferFromDisk(app: App; idx: int; path: string): bool =
   ## Reload buffer text from disk while keeping the view and cursor position.
   if idx < 0 or idx >= app.buffers.len:
@@ -277,8 +367,8 @@ proc reloadBufferFromDisk(app: App; idx: int; path: string): bool =
     raw = readFile(path)
   except CatchableError:
     return false
-  let decoded = decodeFileText(raw)
-  if decoded.binary:
+  let decoded = decodeFileBytes(raw, "auto")
+  if decoded.error.len > 0 or decoded.binary:
     return false
   app.copyTextPreservingView(idx, decoded.text, false, "", decoded.encoding)
   app.buffers[idx].lastSaveTick = getTicks()
@@ -304,13 +394,14 @@ proc handleWatchedFileModified*(app: App; path: string) =
         readable = false
       if not readable:
         break
-      let decoded = decodeFileText(diskText)
-      if decoded.binary:
+      let decoded = decodeFileBytes(diskText, "auto")
+      if decoded.error.len > 0 or decoded.binary:
         break
       if normalizeNewlines(decoded.text) == app.buffers[i].ed.fullText():
         # Same content (usually our own save landing on disk): do not reload.
         app.buffers[i].lastSaveTick = getTicks()
         app.buffers[i].lastChanged = false
+        app.buffers[i].ed.encoding = decoded.encoding
         app.externalChangeSuppressed.excl(path)
         app.externalChangePending.excl(path)
       elif not app.buffers[i].ed.changed:

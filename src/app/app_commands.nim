@@ -282,6 +282,10 @@ template initCommands*(app: untyped): untyped =
           ed.insertText(app.clipboardHistory[idx])
           app.clipboardHistoryIndex = (app.clipboardHistoryIndex + 1) mod app.clipboardHistory.len
 
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeySlash, "navigate.matchingBracket")
+    app.commands.register("navigate.matchingBracket") do ():
+      discard app.gotoMatchingBracket()
+
     app.commands.bindKey({CtrlPressed}, KeyG, "navigate.gotoLine")
     app.commands.register("navigate.gotoLine") do ():
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
