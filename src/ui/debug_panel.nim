@@ -8,12 +8,20 @@ import theme
 import ../core/debug_types
 
 const
-  DbgSectionHeight* = 26
+  DbgSectionHeight* = 24
+  DbgStatusHeight = 24
   DbgRowHeight* = 22
   DbgInputHeight* = 24
   DbgOutputHeight* = 96
   DbgStackMaxHeight* = 120
   DbgIndentWidth* = 16
+  DbgVarMaxHeight = 132
+  DbgConsoleContentMax = 72
+  DbgOutputLineEstimate = 16
+  DbgTopPad = 4
+  DbgBottomPad = 4
+  DbgInputGap = 4
+  DbgHorizontalPad = 8
 
 type
   DebugTreeNode* = ref object
@@ -302,6 +310,100 @@ proc displayLabel(node: DebugTreeNode): string =
   if node.typeName.len > 0:
     result.add("  (" & node.typeName & ")")
 
+# Layout
+
+type
+  DebugPanelLayout* = object
+    statusRect*: Rect
+    stackHeaderRect*: Rect
+    stackContentRect*: Rect
+    varHeaderRect*: Rect
+    varContentRect*: Rect
+    consoleHeaderRect*: Rect
+    consoleContentRect*: Rect
+    inputDividerY*: int
+    inputFieldRect*: Rect
+
+proc computeDebugPanelLayout*(bounds: Rect; frameCount, varCount,
+                              outputCount: int): DebugPanelLayout =
+  ## Fit every section into the available bottom-panel height. When space is
+  ## tight, the console and input stay usable and the stack/variables headers
+  ## are dropped instead of drawing sections on top of each other.
+  let x = bounds.x
+  let w = max(0, bounds.w)
+  let h = max(0, bounds.h)
+  let top = bounds.y
+  let inputBlockH = 1 + DbgInputGap + DbgInputHeight + DbgBottomPad
+  let statusTotalH = DbgTopPad + DbgStatusHeight
+
+  if h >= DbgBottomPad + DbgInputHeight:
+    let fieldY = top + h - DbgBottomPad - DbgInputHeight
+    result.inputFieldRect = rect(x + DbgHorizontalPad, fieldY,
+                                 max(0, w - DbgHorizontalPad * 2),
+                                 DbgInputHeight)
+    result.inputDividerY = fieldY - DbgInputGap - 1
+
+  if h >= statusTotalH:
+    result.statusRect = rect(x, top + DbgTopPad, w, DbgStatusHeight)
+
+  let dividerY = top + statusTotalH
+  let headerTop = dividerY + 1
+  let fullFixed = statusTotalH + 1 + DbgSectionHeight * 3 + inputBlockH
+  let consoleFixed = statusTotalH + 1 + DbgSectionHeight + inputBlockH
+
+  if h >= fullFixed:
+    let contentBudget = h - fullFixed
+    let desiredStack = min(max(0, frameCount) * DbgRowHeight, DbgStackMaxHeight)
+    let desiredVars = min(max(0, varCount) * DbgRowHeight, DbgVarMaxHeight)
+    let desiredConsole = min(max(0, outputCount) * DbgOutputLineEstimate,
+                             DbgConsoleContentMax)
+    let desiredTotal = desiredStack + desiredVars + desiredConsole
+
+    var stackH, varsH, consoleH: int
+    if contentBudget <= 0:
+      discard
+    elif desiredTotal == 0:
+      consoleH = contentBudget
+    elif desiredTotal <= contentBudget:
+      stackH = desiredStack
+      varsH = desiredVars
+      consoleH = contentBudget - stackH - varsH
+    else:
+      stackH = contentBudget * desiredStack div desiredTotal
+      varsH = contentBudget * desiredVars div desiredTotal
+      consoleH = contentBudget - stackH - varsH
+
+    result.stackHeaderRect = rect(x, headerTop, w, DbgSectionHeight)
+    let stackContentY = headerTop + DbgSectionHeight
+    result.stackContentRect = rect(x, stackContentY, w, stackH)
+
+    let varsHeaderY = stackContentY + stackH
+    result.varHeaderRect = rect(x, varsHeaderY, w, DbgSectionHeight)
+    let varsContentY = varsHeaderY + DbgSectionHeight
+    result.varContentRect = rect(x, varsContentY, w, varsH)
+
+    let consoleHeaderY = varsContentY + varsH
+    result.consoleHeaderRect = rect(x, consoleHeaderY, w, DbgSectionHeight)
+    result.consoleContentRect = rect(x, consoleHeaderY + DbgSectionHeight,
+                                     w, consoleH)
+  elif h >= consoleFixed:
+    result.consoleHeaderRect = rect(x, headerTop, w, DbgSectionHeight)
+    let contentY = headerTop + DbgSectionHeight
+    let contentBottom = top + h - inputBlockH
+    result.consoleContentRect = rect(x, contentY, w,
+                                     max(0, contentBottom - contentY))
+
+proc centeredTextY(r: Rect; textH: int): int =
+  r.y + max(0, (r.h - textH) div 2)
+
+proc drawSectionHeader(label: string; r: Rect; font: Font; color: Color) =
+  if r.h <= 0:
+    return
+  let fm = font.getFontMetrics()
+  discard drawText(font, r.x + DbgHorizontalPad,
+                   centeredTextY(r, fm.lineHeight), label, color,
+                   color(0, 0, 0, 0))
+
 # Render
 
 proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
@@ -315,146 +417,172 @@ proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
   let accentC   = currentTheme.getColor(tcAccent)
 
   fillRect(bounds, bg)
-  fillRect(rect(bounds.x + bounds.w - 1, bounds.y, 1, bounds.h), borderC)
+  if bounds.w > 0 and bounds.h > 0:
+    fillRect(rect(bounds.x + bounds.w - 1, bounds.y, 1, bounds.h), borderC)
 
-  var y = bounds.y + 4
+  let fm = font.getFontMetrics()
+  let lineH = max(1, fm.lineHeight)
+  let flatVars = panel.flattenVariables()
+  let layout = computeDebugPanelLayout(bounds, panel.frames.len,
+                                       flatVars.len, panel.output.len)
 
   # Status line
-  let statusLabel = "Status: "
-  discard drawText(font, bounds.x + 8, y, statusLabel, textMuted, color(0, 0, 0, 0))
-  let statusX = bounds.x + 8 + measureText(font, statusLabel).w + 4
-  let statusColor = case panel.state
-    of dssRunning: successC
-    of dssStopped, dssError, dssTerminated: errorC
-    else: textMuted
-  discard drawText(font, statusX, y, panel.state.statusString(), statusColor, color(0, 0, 0, 0))
-  y += DbgSectionHeight
+  if layout.statusRect.h > 0:
+    let statusY = centeredTextY(layout.statusRect, lineH)
+    let statusLabel = "Status: "
+    discard drawText(font, bounds.x + DbgHorizontalPad, statusY, statusLabel,
+                     textMuted, color(0, 0, 0, 0))
+    let statusX = bounds.x + DbgHorizontalPad + measureText(font, statusLabel).w + 4
+    let statusColor = case panel.state
+      of dssRunning: successC
+      of dssStopped, dssError, dssTerminated: errorC
+      else: textMuted
+    discard drawText(font, statusX, statusY, panel.state.statusString(),
+                     statusColor, color(0, 0, 0, 0))
 
-  # Divider
-  fillRect(rect(bounds.x + 4, y, bounds.w - 8, 1), borderC)
-  y += 4
+  let statusDividerY = bounds.y + DbgTopPad + DbgStatusHeight
+  if layout.statusRect.h > 0 and
+     (layout.stackHeaderRect.h > 0 or layout.consoleHeaderRect.h > 0):
+    fillRect(rect(bounds.x + 4, statusDividerY, max(0, bounds.w - 8), 1), borderC)
 
-  # Call stack section header
-  discard drawText(font, bounds.x + 8, y, "CALL STACK", textMuted, color(0, 0, 0, 0))
-  y += DbgSectionHeight
+  # Call stack
+  if layout.varHeaderRect.h > 0:
+    fillRect(rect(bounds.x + 4, layout.varHeaderRect.y,
+                  max(0, bounds.w - 8), 1), borderC)
+  if layout.stackHeaderRect.h > 0:
+    drawSectionHeader("CALL STACK", layout.stackHeaderRect, font, textMuted)
 
-  let stackHeaderY = y
-  let stackContentH = panel.frames.len * DbgRowHeight
-  let stackAreaH = min(stackContentH, DbgStackMaxHeight)
+  let stackRect = layout.stackContentRect
+  if stackRect.h > 0:
+    let stackContentH = panel.frames.len * DbgRowHeight
+    panel.stackScrollOffset = clamp(panel.stackScrollOffset, 0,
+                                    max(0, stackContentH - stackRect.h))
+    saveState()
+    setClipRect(stackRect)
+    for i, frame in panel.frames:
+      let rowY = stackRect.y - panel.stackScrollOffset + i * DbgRowHeight
+      let rowBounds = rect(stackRect.x, rowY, stackRect.w, DbgRowHeight)
+      if i == panel.hoverStackRow and rowY + DbgRowHeight > stackRect.y and
+         rowY < stackRect.y + stackRect.h:
+        fillRect(rowBounds, bgHover)
 
-  saveState()
-  setClipRect(rect(bounds.x, y, bounds.w, stackAreaH))
+      let frameText = if frame.source.len > 0:
+        frame.name & "  —  " & extractFilename(frame.source) & ":" & $(frame.line + 1)
+      else:
+        frame.name
+      let maxW = max(0, stackRect.w - 24)
+      var displayText = frameText
+      while displayText.len > 3 and measureText(font, displayText).w > maxW:
+        displayText.setLen(displayText.len - 1)
+      if displayText != frameText:
+        displayText.add("...")
 
-  panel.stackScrollOffset = min(panel.stackScrollOffset, max(0, stackContentH - stackAreaH))
+      discard drawText(font, stackRect.x + 12,
+                       centeredTextY(rowBounds, lineH), displayText, textC,
+                       color(0, 0, 0, 0))
+    restoreState()
 
-  var rowY = y - panel.stackScrollOffset
-  for i, frame in panel.frames:
-    let rowBounds = rect(bounds.x, rowY, bounds.w, DbgRowHeight)
-    if i == panel.hoverStackRow and rowBounds.y >= stackHeaderY and rowBounds.y + rowBounds.h <= stackHeaderY + stackAreaH:
-      fillRect(rowBounds, bgHover)
+  # Variables
+  if layout.varHeaderRect.h > 0:
+    if layout.consoleHeaderRect.h > 0:
+      fillRect(rect(bounds.x + 4, layout.consoleHeaderRect.y,
+                    max(0, bounds.w - 8), 1), borderC)
+    drawSectionHeader("VARIABLES", layout.varHeaderRect, font, textMuted)
 
-    let frameText = if frame.source.len > 0:
-      frame.name & "  —  " & extractFilename(frame.source) & ":" & $(frame.line + 1)
-    else:
-      frame.name
-    let maxW = bounds.w - 24
-    var displayText = frameText
-    while displayText.len > 3 and measureText(font, displayText).w > maxW:
-      displayText.setLen(displayText.len - 1)
-    if displayText != frameText:
-      displayText.add("...")
+  let varsRect = layout.varContentRect
+  if varsRect.h > 0:
+    let varsContentH = flatVars.len * DbgRowHeight
+    panel.varScrollOffset = clamp(panel.varScrollOffset, 0,
+                                  max(0, varsContentH - varsRect.h))
+    saveState()
+    setClipRect(varsRect)
+    for i, (node, depth) in flatVars:
+      let rowY = varsRect.y - panel.varScrollOffset + i * DbgRowHeight
+      let rowBounds = rect(varsRect.x, rowY, varsRect.w, DbgRowHeight)
+      if i == panel.hoverVarRow and rowY + DbgRowHeight > varsRect.y and
+         rowY < varsRect.y + varsRect.h:
+        fillRect(rowBounds, bgHover)
 
-    discard drawText(font, bounds.x + 12, rowY + 3, displayText, textC, color(0, 0, 0, 0))
-    rowY += DbgRowHeight
+      let indentX = varsRect.x + 12 + depth * DbgIndentWidth
+      let prefix = if node.canExpand:
+        (if node.expanded: "- " else: "+ ")
+      else:
+        "  "
+      let label = displayLabel(node)
+      let maxW = max(0, varsRect.w - (indentX - varsRect.x) - 12)
+      var displayText = prefix & label
+      while displayText.len > 3 and measureText(font, displayText).w > maxW:
+        displayText.setLen(displayText.len - 1)
+      if displayText != (prefix & label):
+        displayText.add("...")
 
-  restoreState()
+      let textColor = if node.canExpand: textC else: textMuted
+      discard drawText(font, indentX, centeredTextY(rowBounds, lineH),
+                       displayText, textColor, color(0, 0, 0, 0))
+    restoreState()
 
-  y += stackAreaH + 4
+  # Debug console
+  if layout.consoleHeaderRect.h > 0:
+    drawSectionHeader("DEBUG CONSOLE", layout.consoleHeaderRect, font, textMuted)
 
-  # Variables section header
-  fillRect(rect(bounds.x + 4, y - 2, bounds.w - 8, 1), borderC)
-  discard drawText(font, bounds.x + 8, y, "VARIABLES", textMuted, color(0, 0, 0, 0))
-  y += DbgSectionHeight
+  let consoleRect = layout.consoleContentRect
+  if consoleRect.h > 0:
+    let lineSkip = max(1, fontLineSkip(font))
+    let padTop = 2
+    let usableH = max(0, consoleRect.h - padTop)
+    let visibleLines = usableH div lineSkip
+    let startIdx = max(0, panel.output.len - visibleLines)
+    saveState()
+    setClipRect(consoleRect)
+    var outY = consoleRect.y + padTop
+    for i in startIdx ..< panel.output.len:
+      discard drawText(font, consoleRect.x + 12, outY, panel.output[i],
+                       textC, color(0, 0, 0, 0))
+      outY += lineSkip
+    restoreState()
 
-  let varHeaderY = y
-  let outputY = bounds.y + bounds.h - DbgOutputHeight
-  let inputY = outputY - DbgInputHeight
-  let varAreaH = max(0, inputY - 4 - y)
+  # Input field, anchored at the bottom of the panel.
+  let field = layout.inputFieldRect
+  if field.h > 0:
+    if layout.inputDividerY >= bounds.y:
+      fillRect(rect(bounds.x + 4, layout.inputDividerY,
+                    max(0, bounds.w - 8), 1), borderC)
 
-  saveState()
-  setClipRect(rect(bounds.x, y, bounds.w, varAreaH))
+    let fieldBg = if panel.inputFocused: bgHover else: bg
+    let fieldBorder = if panel.inputFocused: accentC else: borderC
+    fillRect(field, fieldBg)
+    fillRect(rect(field.x, field.y, field.w, 1), fieldBorder)
+    fillRect(rect(field.x, field.y + field.h - 1, field.w, 1), fieldBorder)
+    fillRect(rect(field.x, field.y, 1, field.h), fieldBorder)
+    fillRect(rect(field.x + field.w - 1, field.y, 1, field.h), fieldBorder)
 
-  let flatVars = panel.flattenVariables()
-  let varContentH = flatVars.len * DbgRowHeight
-  panel.varScrollOffset = min(panel.varScrollOffset, max(0, varContentH - varAreaH))
+    let textY = centeredTextY(field, lineH)
+    let prompt = "> "
+    let promptX = field.x + DbgHorizontalPad
+    let promptColor = if panel.inputFocused: accentC else: textMuted
+    discard drawText(font, promptX, textY, prompt, promptColor,
+                     color(0, 0, 0, 0))
+    let promptW = measureText(font, prompt).w
+    let textX = promptX + promptW + 2
+    let maxTextW = max(0, field.x + field.w - DbgHorizontalPad - textX)
 
-  rowY = y - panel.varScrollOffset
-  for i, (node, depth) in flatVars:
-    let rowBounds = rect(bounds.x, rowY, bounds.w, DbgRowHeight)
-    if i == panel.hoverVarRow and rowBounds.y >= varHeaderY and rowBounds.y + rowBounds.h <= varHeaderY + varAreaH:
-      fillRect(rowBounds, bgHover)
-
-    let indentX = bounds.x + 12 + depth * DbgIndentWidth
-    let prefix = if node.canExpand:
-      (if node.expanded: "- " else: "+ ")
-    else:
-      "  "
-    let label = displayLabel(node)
-    let maxW = bounds.w - (indentX - bounds.x) - 12
-    var displayText = prefix & label
-    while displayText.len > 3 and measureText(font, displayText).w > maxW:
-      displayText.setLen(displayText.len - 1)
-    if displayText != (prefix & label):
-      displayText.add("...")
-
-    let textColor = if node.canExpand: textC else: textMuted
-    discard drawText(font, indentX, rowY + 3, displayText, textColor, color(0, 0, 0, 0))
-    rowY += DbgRowHeight
-
-  restoreState()
-
-  # Input section
-  fillRect(rect(bounds.x + 4, inputY - 4, bounds.w - 8, 1), borderC)
-  discard drawText(font, bounds.x + 8, inputY, "> ", textMuted, color(0, 0, 0, 0))
-  let promptW = measureText(font, "> ").w
-  let inputX = bounds.x + 8 + promptW + 4
-  let inputW = max(0, bounds.w - (inputX - bounds.x) - 12)
-  let inputBg = if panel.inputFocused: bgHover else: bg
-  fillRect(rect(inputX, inputY, inputW, DbgInputHeight), inputBg)
-  let inputBorderC = if panel.inputFocused: accentC else: borderC
-  fillRect(rect(inputX, inputY, inputW, 1), inputBorderC)
-  fillRect(rect(inputX, inputY + DbgInputHeight - 1, inputW, 1), inputBorderC)
-  fillRect(rect(inputX, inputY, 1, DbgInputHeight), inputBorderC)
-  fillRect(rect(inputX + inputW - 1, inputY, 1, DbgInputHeight), inputBorderC)
-
-  saveState()
-  setClipRect(rect(inputX, inputY, inputW, DbgInputHeight))
-  discard drawText(font, inputX + 4, inputY + 4, panel.inputText, textC, color(0, 0, 0, 0))
-  if panel.inputFocused:
-    let cursorPrefix = if panel.inputCursorPos < panel.inputText.len:
-      panel.inputText[0..<panel.inputCursorPos]
-    else:
-      panel.inputText
-    let cursorX = inputX + 4 + measureText(font, cursorPrefix).w
-    fillRect(rect(cursorX, inputY + 4, 1, DbgInputHeight - 8), textC)
-  restoreState()
-
-  # Output section
-  fillRect(rect(bounds.x + 4, outputY - 4, bounds.w - 8, 1), borderC)
-  discard drawText(font, bounds.x + 8, outputY, "DEBUG CONSOLE", textMuted, color(0, 0, 0, 0))
-
-  saveState()
-  setClipRect(rect(bounds.x, outputY + DbgSectionHeight, bounds.w, DbgOutputHeight - DbgSectionHeight))
-
-  var outY = outputY + DbgSectionHeight
-  let lineSkip = fontLineSkip(font)
-  let visibleLines = (DbgOutputHeight - DbgSectionHeight) div max(1, lineSkip)
-  let startIdx = max(0, panel.output.len - visibleLines)
-  for i in startIdx ..< panel.output.len:
-    discard drawText(font, bounds.x + 12, outY, panel.output[i], textC, color(0, 0, 0, 0))
-    outY += lineSkip
-
-  restoreState()
+    if maxTextW > 0 and field.h > 2:
+      saveState()
+      setClipRect(rect(textX, field.y + 1, maxTextW, field.h - 2))
+      if panel.inputText.len > 0:
+        discard drawText(font, textX, textY, panel.inputText, textC,
+                         color(0, 0, 0, 0))
+      elif not panel.inputFocused:
+        discard drawText(font, textX, textY, "Evaluate expression", textMuted,
+                         color(0, 0, 0, 0))
+      if panel.inputFocused:
+        let cursorPrefix = if panel.inputCursorPos < panel.inputText.len:
+          panel.inputText[0..<panel.inputCursorPos]
+        else:
+          panel.inputText
+        let cursorX = textX + measureText(font, cursorPrefix).w
+        fillRect(rect(cursorX, textY, 1, lineH), textC)
+      restoreState()
 
 # Mouse handling
 
@@ -465,35 +593,32 @@ proc handleMouse*(panel: DebugPanel; e: Event; bounds: Rect): bool =
       panel.hoverVarRow = -1
     return false
 
-  let statusEndY = bounds.y + 4 + DbgSectionHeight + 4
-  let stackHeaderY = statusEndY
-  let stackContentH = panel.frames.len * DbgRowHeight
-  let stackAreaH = min(stackContentH, DbgStackMaxHeight)
-  let varHeaderY = stackHeaderY + stackAreaH + 4 + DbgSectionHeight
-  let outputY = bounds.y + bounds.h - DbgOutputHeight
-  let inputY = outputY - DbgInputHeight
-  let varAreaH = max(0, inputY - 4 - varHeaderY)
+  let flatVars = panel.flattenVariables()
+  let layout = computeDebugPanelLayout(bounds, panel.frames.len,
+                                       flatVars.len, panel.output.len)
+  let stackRect = layout.stackContentRect
+  let varsRect = layout.varContentRect
+  let field = layout.inputFieldRect
 
   if e.kind == MouseWheelEvent:
-    # Wheel over stack area
-    if e.y >= stackHeaderY and e.y < varHeaderY - DbgSectionHeight - 4:
-      let maxScroll = max(0, stackContentH - stackAreaH)
-      panel.stackScrollOffset = clamp(panel.stackScrollOffset - e.y * DbgRowHeight, 0, maxScroll)
+    if stackRect.h > 0 and e.y >= stackRect.y and e.y < stackRect.y + stackRect.h:
+      let stackContentH = panel.frames.len * DbgRowHeight
+      let maxScroll = max(0, stackContentH - stackRect.h)
+      panel.stackScrollOffset = clamp(panel.stackScrollOffset - e.y * DbgRowHeight,
+                                      0, maxScroll)
       return true
-    # Wheel over variables area
-    if e.y >= varHeaderY and e.y < inputY - 4:
-      let flatVars = panel.flattenVariables()
-      let varContentH = flatVars.len * DbgRowHeight
-      let maxScroll = max(0, varContentH - varAreaH)
-      panel.varScrollOffset = clamp(panel.varScrollOffset - e.y * DbgRowHeight, 0, maxScroll)
+    if varsRect.h > 0 and e.y >= varsRect.y and e.y < varsRect.y + varsRect.h:
+      let varsContentH = flatVars.len * DbgRowHeight
+      let maxScroll = max(0, varsContentH - varsRect.h)
+      panel.varScrollOffset = clamp(panel.varScrollOffset - e.y * DbgRowHeight,
+                                    0, maxScroll)
       return true
     return true
 
-  # Stack area
-  if e.y >= stackHeaderY and e.y < stackHeaderY + stackAreaH:
+  # Call stack rows
+  if stackRect.h > 0 and e.y >= stackRect.y and e.y < stackRect.y + stackRect.h:
     panel.inputFocused = false
-    let relY = e.y - stackHeaderY + panel.stackScrollOffset
-    let rowIdx = relY div DbgRowHeight
+    let rowIdx = (e.y - stackRect.y + panel.stackScrollOffset) div DbgRowHeight
     case e.kind
     of MouseMoveEvent:
       if rowIdx >= 0 and rowIdx < panel.frames.len:
@@ -511,12 +636,10 @@ proc handleMouse*(panel: DebugPanel; e: Event; bounds: Rect): bool =
     else:
       discard
 
-  # Variables area
-  if e.y >= varHeaderY and e.y < inputY - 4:
+  # Variable rows
+  if varsRect.h > 0 and e.y >= varsRect.y and e.y < varsRect.y + varsRect.h:
     panel.inputFocused = false
-    let flatVars = panel.flattenVariables()
-    let relY = e.y - varHeaderY + panel.varScrollOffset
-    let rowIdx = relY div DbgRowHeight
+    let rowIdx = (e.y - varsRect.y + panel.varScrollOffset) div DbgRowHeight
     case e.kind
     of MouseMoveEvent:
       if rowIdx >= 0 and rowIdx < flatVars.len:
@@ -548,8 +671,8 @@ proc handleMouse*(panel: DebugPanel; e: Event; bounds: Rect): bool =
     else:
       discard
 
-  # Input area
-  if e.y >= inputY and e.y < outputY - 4:
+  # Console input field
+  if field.h > 0 and field.contains(point(e.x, e.y)):
     case e.kind
     of MouseDownEvent:
       panel.inputFocused = true
