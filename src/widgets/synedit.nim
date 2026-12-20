@@ -282,6 +282,9 @@ type
                                     ## end up showing it -- see `render`
     # Text
     tabSize*: int
+    smartIndent*: bool              ## whether Enter/Backspace apply language indent rules
+    eol*: string                    ## line ending written on save ("\L", "\C\L" or "\C")
+    encoding*: string               ## detected encoding, restored on save
     lang*: SourceLanguage
     markdownLangs*: Table[string, proc (code: string; runs: var seq[StyleRun])]
       ## Outside highlighters for fenced code blocks, by language in lower case.
@@ -2219,10 +2222,7 @@ proc rawInsert(s: var SynEdit; c: char) =
   # How much longer the buffer is about to get, said before it gets longer:
   # `noteEdit` reads the length to find out whether anything is behind the
   # edit at all.
-  s.noteEdit(s.cursor.int, (case c
-                            of '\C': 0
-                            of '\t': s.tabSize
-                            else: 1))
+  s.noteEdit(s.cursor.int, (if c == '\C': 0 else: 1))
   case c
   of '\L':
     s.front.add Cell(c: '\L')
@@ -2231,9 +2231,10 @@ proc rawInsert(s: var SynEdit; c: char) =
     inc s.cursor
   of '\C': discard
   of '\t':
-    for i in 1..s.tabSize:
-      s.front.add Cell(c: ' ')
-      inc s.cursor
+    # Keep a literal tab in the buffer; rendering expands it to tabSize
+    # columns. Expanding it to spaces on load/save loses the file's indentation.
+    s.front.add Cell(c: '\t')
+    inc s.cursor
   of '\0':
     s.front.add Cell(c: '_')
     inc s.cursor
@@ -2248,8 +2249,9 @@ proc getColumn(s: SynEdit): int =
   var i = s.cursor.int
   while i > 0 and s[i-1] != '\L': dec i
   while i < s.cursor.int and s[i] != '\L':
+    if s[i] == '\t': inc result, s.tabSize
+    else: inc result
     i += s.graphemeLen(i)
-    inc result
 
 proc rawBackspace(s: var SynEdit; overrideUtf8: bool; undoAction: var string) =
   inc s.cacheId
@@ -2276,12 +2278,17 @@ proc rawBackspace(s: var SynEdit; overrideUtf8: bool; undoAction: var string) =
   if wasNewline: s.scroll(-1)
 
 proc filterForInsert(text: string): string =
+  ## Normalize line endings to internal '\L' and keep tabs literal.
   result = newStringOfCap(text.len)
-  for c in text:
-    case c
-    of '\C': discard
-    of '\t': (for j in 1..TabWidth: result.add ' ')
-    else: result.add c
+  var i = 0
+  while i < text.len:
+    case text[i]
+    of '\C':
+      if i + 1 < text.len and text[i + 1] == '\L': inc i
+      result.add '\L'
+    else:
+      result.add text[i]
+    inc i
 
 # ---------------------------------------------------------------------------
 # Undo / Redo
@@ -2312,7 +2319,8 @@ proc backspaceNoSelect(s: var SynEdit; overrideUtf8 = false) =
   s.highlightLine(oldCursor)
 
 proc insertNoSelect(s: var SynEdit; text: string; singleUndoOp = false) =
-  if s.cursor.int <= s.readOnly or text.len == 0: return
+  let filtered = text.filterForInsert
+  if s.cursor.int <= s.readOnly or filtered.len == 0: return
   let oldCursor = s.cursor
   s.prepareForEdit()
   s.actions.setLen(clamp(s.undoIdx + 1, 0, s.actions.len))
@@ -2322,14 +2330,14 @@ proc insertNoSelect(s: var SynEdit; text: string; singleUndoOp = false) =
   # to `insFinished`, so "hello world" = two undo groups.
   if s.actions.len > 0 and s.actions[^1].k == ins and
      s.actions[^1].pos == oldCursor.int - s.actions[^1].word.len and not singleUndoOp:
-    s.actions[^1].word.add text.filterForInsert
+    s.actions[^1].word.add filtered
   else:
-    s.actions.add(Action(k: ins, pos: s.cursor, word: text.filterForInsert,
+    s.actions.add(Action(k: ins, pos: s.cursor, word: filtered,
                          version: s.version))
   # Whitespace or explicit singleUndoOp breaks the accumulation chain.
-  if text[^1] in Whitespace or singleUndoOp: s.actions[^1].k = insFinished
+  if filtered[^1] in Whitespace or singleUndoOp: s.actions[^1].k = insFinished
   s.edit()
-  s.rawInsert(text)
+  s.rawInsert(filtered)
   s.desiredCol = s.getColumn().Natural
   s.highlightLine(oldCursor)
 
@@ -2452,8 +2460,10 @@ proc up(s: var SynEdit; jump: bool) =
     if not jump or notEmpty:
       var c = col
       while i >= 0 and c > 0 and s[i] != '\L':
+        let w = if s[i] == '\t': s.tabSize else: 1
+        if c < w: break
         i += s.graphemeLen(i)
-        dec c
+        c -= w
       s.scroll(-1)
       if not jump or notEmpty: break
   s.cursor = max(0, i).Natural
@@ -2471,7 +2481,9 @@ proc down(s: var SynEdit; jump: bool) =
   var c = col
   while s.cursor < L and c > 0:
     if s[s.cursor] == '\L': break
-    dec c
+    let w = if s[s.cursor] == '\t': s.tabSize else: 1
+    if c < w: break
+    c -= w
     s.cursor += 1
   if s.cursor > L: s.cursor = L.Natural
   s.cursorMoved()
@@ -2591,6 +2603,14 @@ proc selectDown(s: var SynEdit; jump: bool) =
     s.down(jump)
     s.select(old, s.cursor, false)
 
+proc pageUpSelect(s: var SynEdit) =
+  let lines = max(1, s.span - 2)
+  for i in 1..lines: s.selectUp(false)
+
+proc pageDownSelect(s: var SynEdit) =
+  let lines = max(1, s.span - 2)
+  for i in 1..lines: s.selectDown(false)
+
 # ---------------------------------------------------------------------------
 # High-level editing
 # ---------------------------------------------------------------------------
@@ -2698,6 +2718,18 @@ proc deleteKey(s: var SynEdit) =
     s.removeSelectedText()
   s.cursorMoved()
 
+proc deletePair*(s: var SynEdit): bool =
+  ## Delete the character before and after the cursor as one undoable delete.
+  ## The caller is responsible for checking that they form a matching pair.
+  if s.cursor <= 0 or s.cursor >= s.len: return false
+  if s.cursor.int - 1 <= s.readOnly: return false
+  inc s.version
+  s.selected = (s.cursor.int - 1, s.cursor.int)
+  s.removeSelectedText()
+  s.setCurrentLine()
+  s.cursorMoved()
+  true
+
 proc insertEnter(s: var SynEdit; smartIndent = true) =
   var i = s.cursor.int
   var inComment = false
@@ -2771,7 +2803,11 @@ proc dedent(s: var SynEdit) =
   if s.selected.b < 0:
     var i = s.cursor.int
     while i >= 1 and s[i-1] != '\L': dec i
-    if s[i] == ' ':
+    if s[i] == '\t':
+      s.cursor = (i + 1).Natural
+      s.setCurrentLine()
+      s.backspaceNoSelect(overrideUtf8 = true)
+    elif s[i] == ' ':
       var spaces = 1
       while spaces < s.tabSize and s[i + spaces] == ' ': inc spaces
       s.cursor = (i + spaces).Natural
@@ -2782,7 +2818,12 @@ proc dedent(s: var SynEdit) =
     var i = s.selected.a
     while i >= 1 and s[i-1] != '\L': dec i
     while i <= s.selected.b and i < s.len:
-      if s[i] == ' ':
+      if s[i] == '\t':
+        s.cursor = (i + 1).Natural
+        s.setCurrentLine()
+        s.backspaceNoSelect(overrideUtf8 = true)
+        if s.selected.b >= 0: dec s.selected.b
+      elif s[i] == ' ':
         var spaces = 1
         while spaces < s.tabSize and s[i + spaces] == ' ': inc spaces
         s.cursor = (i + spaces).Natural
@@ -3050,7 +3091,7 @@ proc toggleComment*(s: var SynEdit) =
   let lineStart = s.getLineOffset(s.currentLine.int)
   # check if line already starts with the comment prefix
   var i = lineStart
-  while i < s.len and s[i] == ' ': inc i  # skip indent
+  while i < s.len and s[i] in {' ', '\t'}: inc i  # skip indent
   var hasComment = true
   for j in 0 ..< prefix.len:
     if i + j >= s.len or s[i + j] != prefix[j]:
@@ -3114,22 +3155,50 @@ proc clear*(s: var SynEdit) =
   s.clicks = 0
   s.undoIdx = 0
   s.cursorDim = (0, 0, 0)
+  s.eol = "\L"
+  s.encoding = "UTF-8"
   s.resetSeats()
+
+proc detectEol(text: string): string =
+  ## The line ending a newly loaded buffer should write back.
+  var i = 0
+  while i < text.len:
+    if text[i] == '\C':
+      if i + 1 < text.len and text[i + 1] == '\L': return "\C\L"
+      return "\C"
+    elif text[i] == '\L':
+      return "\L"
+    inc i
+  "\L"
+
+proc eolName*(s: SynEdit): string =
+  case s.eol
+  of "\C\L": "CRLF"
+  of "\C": "CR"
+  else: "LF"
 
 proc setText*(s: var SynEdit; text: string) =
   s.clear()
+  s.eol = detectEol(text)
   inc s.version
-  for c in text:
+  var i = 0
+  while i < text.len:
+    let c = text[i]
     case c
     of '\L':
       s.front.add Cell(c: '\L')
       inc s.numberOfLines
-    of '\C': discard
+    of '\C':
+      # CRLF and lone CR are both line breaks; the buffer stores '\L' and the
+      # chosen EOL is restored by saveToFile.
+      s.front.add Cell(c: '\L')
+      inc s.numberOfLines
+      if i + 1 < text.len and text[i + 1] == '\L': inc i
     of '\t':
-      for j in 1..s.tabSize:
-        s.front.add Cell(c: ' ')
+      s.front.add Cell(c: '\t')
     else:
       s.front.add Cell(c: c)
+    inc i
   s.cursor = 0
   s.highlightEverything()
   s.changed = false
@@ -3139,13 +3208,132 @@ proc isBinary(text: string): bool =
   for i in 0 ..< check:
     if text[i] == '\0': return true
 
+proc addUtf8Rune(dst: var string; cp: uint32) =
+  if cp <= 0x7F'u32:
+    dst.add chr(cp)
+  elif cp <= 0x7FF'u32:
+    dst.add chr(0xC0'u32 or (cp shr 6))
+    dst.add chr(0x80'u32 or (cp and 0x3F'u32))
+  elif cp <= 0xFFFF'u32:
+    dst.add chr(0xE0'u32 or (cp shr 12))
+    dst.add chr(0x80'u32 or ((cp shr 6) and 0x3F'u32))
+    dst.add chr(0x80'u32 or (cp and 0x3F'u32))
+  else:
+    dst.add chr(0xF0'u32 or (cp shr 18))
+    dst.add chr(0x80'u32 or ((cp shr 12) and 0x3F'u32))
+    dst.add chr(0x80'u32 or ((cp shr 6) and 0x3F'u32))
+    dst.add chr(0x80'u32 or (cp and 0x3F'u32))
+
+proc decodeUtf16(raw: string; littleEndian: bool; start: int): string =
+  result = newStringOfCap(raw.len)
+  var i = start
+  template unitAt(pos: int): uint16 =
+    if littleEndian:
+      uint16(ord(raw[pos])) or (uint16(ord(raw[pos + 1])) shl 8)
+    else:
+      (uint16(ord(raw[pos])) shl 8) or uint16(ord(raw[pos + 1]))
+  while i + 1 < raw.len:
+    let u = unitAt(i)
+    i += 2
+    var cp: uint32
+    if u >= 0xD800'u16 and u <= 0xDBFF'u16:
+      if i + 1 < raw.len:
+        let u2 = unitAt(i)
+        if u2 >= 0xDC00'u16 and u2 <= 0xDFFF'u16:
+          cp = 0x10000'u32 + ((uint32(u - 0xD800'u16)) shl 10) +
+               uint32(u2 - 0xDC00'u16)
+          i += 2
+        else:
+          cp = 0xFFFD'u32
+      else:
+        cp = 0xFFFD'u32
+    elif u >= 0xDC00'u16 and u <= 0xDFFF'u16:
+      cp = 0xFFFD'u32
+    else:
+      cp = uint32(u)
+    addUtf8Rune(result, cp)
+  if i < raw.len:
+    addUtf8Rune(result, 0xFFFD'u32)
+
+proc encodeUtf16(text: string; littleEndian: bool): string =
+  result = newStringOfCap(text.len * 2)
+  template addUnit(u: uint16) =
+    if littleEndian:
+      result.add chr(u and 0xFF'u16)
+      result.add chr(u shr 8)
+    else:
+      result.add chr(u shr 8)
+      result.add chr(u and 0xFF'u16)
+  var i = 0
+  while i < text.len:
+    let b0 = ord(text[i])
+    var cp: uint32
+    var step = 1
+    if b0 < 0x80:
+      cp = uint32(b0)
+    elif (b0 and 0xE0) == 0xC0 and i + 1 < text.len and
+         (ord(text[i + 1]) and 0xC0) == 0x80:
+      cp = (uint32(b0 and 0x1F) shl 6) or uint32(ord(text[i + 1]) and 0x3F)
+      step = 2
+    elif (b0 and 0xF0) == 0xE0 and i + 2 < text.len and
+         (ord(text[i + 1]) and 0xC0) == 0x80 and
+         (ord(text[i + 2]) and 0xC0) == 0x80:
+      cp = (uint32(b0 and 0x0F) shl 12) or
+           (uint32(ord(text[i + 1]) and 0x3F) shl 6) or
+           uint32(ord(text[i + 2]) and 0x3F)
+      step = 3
+    elif (b0 and 0xF8) == 0xF0 and i + 3 < text.len and
+         (ord(text[i + 1]) and 0xC0) == 0x80 and
+         (ord(text[i + 2]) and 0xC0) == 0x80 and
+         (ord(text[i + 3]) and 0xC0) == 0x80:
+      cp = (uint32(b0 and 0x07) shl 18) or
+           (uint32(ord(text[i + 1]) and 0x3F) shl 12) or
+           (uint32(ord(text[i + 2]) and 0x3F) shl 6) or
+           uint32(ord(text[i + 3]) and 0x3F)
+      step = 4
+    else:
+      cp = 0xFFFD'u32
+    i += step
+    if cp >= 0xD800'u32 and cp <= 0xDFFF'u32:
+      cp = 0xFFFD'u32
+    if cp > 0xFFFF'u32:
+      let v = cp - 0x10000'u32
+      addUnit(uint16(0xD800'u32 + (v shr 10)))
+      addUnit(uint16(0xDC00'u32 + (v and 0x3FF'u32)))
+    else:
+      addUnit(uint16(cp))
+
+proc decodeFileText*(raw: string): tuple[text, encoding: string, binary: bool] =
+  ## Decode raw file bytes into the editor's UTF-8 text and remember how to
+  ## encode them back on save. UTF-8/UTF-16 BOMs are stripped from the text.
+  if raw.len >= 3 and ord(raw[0]) == 0xEF and ord(raw[1]) == 0xBB and
+     ord(raw[2]) == 0xBF:
+    let text = raw[3 .. ^1]
+    return (text, "UTF-8 BOM", text.isBinary)
+  if raw.len >= 2 and ord(raw[0]) == 0xFF and ord(raw[1]) == 0xFE:
+    let text = decodeUtf16(raw, littleEndian = true, start = 2)
+    return (text, "UTF-16 LE", text.isBinary)
+  if raw.len >= 2 and ord(raw[0]) == 0xFE and ord(raw[1]) == 0xFF:
+    let text = decodeUtf16(raw, littleEndian = false, start = 2)
+    return (text, "UTF-16 BE", text.isBinary)
+  (raw, "UTF-8", raw.isBinary)
+
 proc loadFromFile*(s: var SynEdit; filename: string) =
-  let text = readFile(filename)
-  if text.isBinary: return
-  s.setText(text)
+  let decoded = decodeFileText(readFile(filename))
+  if decoded.binary: return
+  s.setText(decoded.text)
+  s.encoding = decoded.encoding
 
 proc saveToFile*(s: var SynEdit; filename: string) =
-  writeFile(filename, s.fullText)
+  var text = s.fullText
+  if s.eol != "\L":
+    text = text.replace("\L", s.eol)
+  let bytes = case s.encoding
+    of "UTF-8 BOM": "\xEF\xBB\xBF" & text
+    of "UTF-16 LE": "\xFF\xFE" & encodeUtf16(text, littleEndian = true)
+    of "UTF-16 BE": "\xFE\xFF" & encodeUtf16(text, littleEndian = false)
+    else: text
+  writeFile(filename, bytes)
   s.changed = false
 
 proc appendOutput*(s: var SynEdit; text: string; highlight = true) =
@@ -3279,7 +3467,8 @@ proc setLabel*(s: var SynEdit; text: string) =
 proc createSynEdit*(font: Font; theme = defaultTheme()): SynEdit =
   result = SynEdit(front: @[], back: @[], actions: @[], cursor: 0,
     selected: (-1, -1), bracketA: -1, bracketB: -1, hotLink: (-1, -1),
-    readOnly: -1, tabSize: TabWidth, lang: langNim, editLow: high(int),
+    readOnly: -1, tabSize: TabWidth, smartIndent: true,
+    eol: "\L", encoding: "UTF-8", lang: langNim, editLow: high(int),
     actionLines: -1, closeLines: -1, closeHover: -1, activeRow: (0, -1),
     phantomHit: -1,
     rowHighlight: RowHighlight(line: -1),
@@ -4533,31 +4722,47 @@ proc handleInput*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditActi
         elif ctrl: s.scrollLines(3)
         else: s.deselect(); s.down(false)
       of KeyHome:
-        if shift:
+        if ctrl:
+          let old = s.cursor.int
+          s.gotoPos(0)
+          s.desiredCol = 0
+          if shift: s.select(old, s.cursor.int, true)
+          else: s.deselect()
+          s.cursorMoved()
+        elif shift:
           let old = s.cursor.int
           s.home()
           s.select(old, s.cursor.int, true)
         else:
           s.deselect(); s.home()
       of KeyEnd:
-        if shift:
+        if ctrl:
+          let old = s.cursor.int
+          s.gotoPos(s.len)
+          s.desiredCol = s.getColumn().Natural
+          if shift: s.select(old, s.cursor.int, false)
+          else: s.deselect()
+          s.cursorMoved()
+        elif shift:
           let old = s.cursor.int
           s.`end`()
           s.select(old, s.cursor.int, false)
         else:
           s.deselect(); s.`end`()
       of KeyPageUp:
-        s.deselect(); s.pageUp()
+        if shift: s.pageUpSelect()
+        else: s.deselect(); s.pageUp()
       of KeyPageDown:
-        s.deselect(); s.pageDown()
+        if shift: s.pageDownSelect()
+        else: s.deselect(); s.pageDown()
       of KeyBackspace:
         if ctrl: s.deleteWordLeft()
-        else: s.backspace(smartIndent = true)
+        else: s.backspace(smartIndent = s.smartIndent)
       of KeyDelete:
         if ctrl: s.deleteWordRight()
         else: s.deleteKey()
       of KeyEnter:
-        s.insertEnter(smartIndent = true)
+        s.insertEnter(smartIndent = s.smartIndent)
       of KeyTab:
         if shift: s.dedent()
         else: s.indent()

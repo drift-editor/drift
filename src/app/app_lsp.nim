@@ -5,8 +5,12 @@ proc applyLspEditsToBuffer(app: App, idx: int, edits: seq[LSPTextEdit]) =
   if idx < 0 or idx >= app.buffers.len or edits.len == 0:
     return
   let b = addr app.buffers[idx]
+  let eol = b.ed.eol
+  let enc = b.ed.encoding
   let newText = applyTextEdits(b.ed.fullText, edits)
   b.ed.setText(newText)
+  b.ed.eol = eol
+  b.ed.encoding = enc
   b.ed.markChanged()
   b.lastChanged = true
   app.updateBufferTab(idx)
@@ -51,6 +55,71 @@ proc lspRangeForSelection(ed: SynEdit): Option[LSPRange] =
     `end`: LSPPosition(line: endLine, character: endCol)
   ))
 
+
+proc formatDocument*(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let b = app.buffers[app.currentBuffer]
+  let lang = languageIdFor(b.path)
+  if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
+    discard app.notificationManager.info("Format Document is not available for this file type")
+    return
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
+    discard app.notificationManager.info("LSP is not ready")
+    return
+  app.lspThread.requestFormatting(b.path)
+
+proc formatSelection*(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let b = app.buffers[app.currentBuffer]
+  let lang = languageIdFor(b.path)
+  if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
+    discard app.notificationManager.info("Format Selection is not available for this file type")
+    return
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
+    discard app.notificationManager.info("LSP is not ready")
+    return
+  let rangeOpt = lspRangeForSelection(b.ed)
+  if rangeOpt.isNone:
+    discard app.notificationManager.info("No selection to format")
+    return
+  app.lspThread.requestRangeFormatting(b.path, rangeOpt.get())
+
+proc renameSymbol*(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let b = app.buffers[app.currentBuffer]
+  let lang = languageIdFor(b.path)
+  if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
+    discard app.notificationManager.info("Rename Symbol is not available for this file type")
+    return
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
+    discard app.notificationManager.info("LSP is not ready")
+    return
+  let line = b.ed.currentLine
+  let col = b.ed.currentCol
+  app.inputDialog.title = "Rename Symbol"
+  app.inputDialog.prompt = "Enter new name:"
+  app.inputDialog.text = ""
+  app.inputDialog.centerOnScreen(app.width, app.height)
+  app.inputDialog.onResult = proc(confirmed: bool, text: string) =
+    if confirmed and text.len > 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+      app.lspThread.requestRename(b.path, line, col, text)
+  app.inputDialog.show()
+
+proc findReferences*(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let b = app.buffers[app.currentBuffer]
+  let lang = languageIdFor(b.path)
+  if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
+    discard app.notificationManager.info("Find References is not available for this file type")
+    return
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
+    discard app.notificationManager.info("LSP is not ready")
+    return
+  app.lspThread.requestReferences(b.path, b.ed.currentLine, b.ed.currentCol)
 
 proc lspExeFor(serverName: string): string =
   case serverName

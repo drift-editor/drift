@@ -266,6 +266,7 @@ proc openBuffer(app: App, path: string): int =
   ed.showLineNumbers = app.config.showLineNumbers
   ed.lang = fileExtToLanguage(path.splitFile.ext)
   ed.tabSize = app.config.tabSize
+  ed.smartIndent = app.config.autoIndent
   if fileExists(path):
     try:
       ed.loadFromFile(path)
@@ -297,6 +298,7 @@ proc newBuffer(app: App) =
   ed.showLineNumbers = app.config.showLineNumbers
   ed.lang = langNim
   ed.tabSize = app.config.tabSize
+  ed.smartIndent = app.config.autoIndent
   let idx = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: "", isImage: false))
   app.switchBuffer(idx)
   app.buffers[idx].lastSaveTick = getTicks()

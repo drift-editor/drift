@@ -130,6 +130,7 @@ type
     # Buffers
     buffers: seq[Buffer]
     currentBuffer: int
+    quitRequested: bool
     editorTree: EditorPaneNode
     activePaneId: int
     nextPaneId: int
@@ -329,6 +330,18 @@ proc showInlineSearch*(app: App) =
   app.searchPanel.showInline(addr buffer.ed)
   app.showSearchPanel = false
   app.focus = afSearch
+
+proc showWorkspaceSearch*(app: App) =
+  app.showSearchPanel = true
+  app.showGitPanel = false
+  app.showDebugPanel = false
+  app.sidebarVisible = true
+  app.searchPanel.mode = smWorkspace
+  let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+    addr app.buffers[app.currentBuffer].ed
+  else:
+    nil
+  app.searchPanel.show(ed)
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel("Ask " & agentLabel(config.aiAgent) & "..."), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
@@ -900,7 +913,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
 
     # Central authoritative input dispatch.
     app.rootNode = buildNodeTree(app, layout)
-    if app.dispatchInputEvent(e, layout, editorLayout):
+    if app.dispatchInputEvent(e, layout, editorLayout) or app.quitRequested:
       running = false
 
     # Drawing

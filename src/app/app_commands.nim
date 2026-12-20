@@ -35,7 +35,7 @@ template initCommands*(app: untyped): untyped =
         app.closeBuffer(app.currentBuffer)
         app.focus = afEditor
       elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-        app.closeBuffer(app.currentBuffer)
+        app.requestCloseBuffer(app.currentBuffer)
 
     app.commands.register("file.closeOthers") do (): app.closeOtherTabs()
     app.commands.register("file.closeToRight") do (): app.closeTabsToRight()
@@ -78,8 +78,9 @@ template initCommands*(app: untyped): untyped =
       app.focus = afSearch
     app.commands.bindKey({}, KeyF3, "search.findNext")
     app.commands.bindKey({ShiftPressed}, KeyF3, "search.findPrevious")
-    app.commands.bindKey({CtrlPressed}, KeyG, "search.findNext")
-    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyG, "search.findPrevious")
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyF, "search.findInWorkspace")
+    app.commands.register("search.findInWorkspace") do ():
+      app.showWorkspaceSearch()
     app.commands.register("search.findNext") do ():
       if app.searchPanel.isVisible and app.searchPanel.inline and
          app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
@@ -146,6 +147,16 @@ template initCommands*(app: untyped): untyped =
         let b = app.buffers[app.currentBuffer]
         if not b.isImage and b.diffPath.len == 0:
           app.comp.show(app.words, b.ed)
+
+    # LSP shortcuts (previously displayed by the palette but never dispatched)
+    app.commands.bindKey({ShiftPressed, AltPressed}, KeyF, "editor.formatDocument")
+    app.commands.register("editor.formatDocument") do (): app.formatDocument()
+
+    app.commands.bindKey({}, KeyF2, "editor.renameSymbol")
+    app.commands.register("editor.renameSymbol") do (): app.renameSymbol()
+
+    app.commands.bindKey({ShiftPressed}, KeyF12, "editor.findReferences")
+    app.commands.register("editor.findReferences") do (): app.findReferences()
 
     # Command palette
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyP, "workbench.showCommands")

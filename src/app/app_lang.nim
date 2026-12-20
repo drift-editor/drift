@@ -83,6 +83,13 @@ proc findMatchingBracket(text: string; startOff: int): int =
 
 proc updateBracketMatchMarkers(app: App) =
   ## Highlight the bracket under the cursor and its matching pair.
+  if not app.config.bracketHighlight:
+    if app.lastBracketBuffer >= 0 and app.lastBracketBuffer < app.buffers.len:
+      app.bufferMarkers[app.lastBracketBuffer].setMarkers(msBracketMatch, @[])
+      applyMarkers(app.buffers[app.lastBracketBuffer].ed, app.bufferMarkers[app.lastBracketBuffer])
+    app.lastBracketBuffer = -1
+    app.lastBracketCursorOff = -1
+    return
   if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
     if app.lastBracketBuffer >= 0 and app.lastBracketBuffer < app.buffers.len:
       app.bufferMarkers[app.lastBracketBuffer].setMarkers(msBracketMatch, @[])

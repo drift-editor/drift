@@ -301,6 +301,9 @@ proc buildSettingsItems*(app: App): seq[SettingItem] =
     setValue: proc(value: string) =
       try:
         app.config.autoIndent = parseBool(value)
+        for i in 0 ..< app.buffers.len:
+          if not app.buffers[i].isImage:
+            app.buffers[i].ed.smartIndent = app.config.autoIndent
         saveAppConfig(app)
       except ValueError:
         discard

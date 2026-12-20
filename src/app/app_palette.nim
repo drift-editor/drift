@@ -35,7 +35,7 @@ template registerPaletteCommands*(app: untyped): untyped =
   app.commandPalette.registerCommand("file.close", "Close Tab", "Close current tab", ccFile, "Ctrl+W",
     proc() =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-        app.closeBuffer(app.currentBuffer))
+        app.requestCloseBuffer(app.currentBuffer))
   app.commandPalette.registerCommand("file.closeOthers", "Close Other Tabs", "Close all unpinned tabs except the active one", ccFile, "",
     proc() = app.closeOtherTabs())
   app.commandPalette.registerCommand("file.closeToRight", "Close Tabs to the Right", "Close unpinned tabs to the right of the active tab", ccFile, "",
@@ -104,14 +104,7 @@ template registerPaletteCommands*(app: untyped): untyped =
       app.searchPanel.show(ed, focusReplace = true)
       app.focus = afSearch)
   app.commandPalette.registerCommand("search.findInWorkspace", "Find in Workspace", "Search across all files in the workspace", ccSearch, "Ctrl+Shift+F",
-    proc() =
-      app.showSearchPanel = true
-      app.showGitPanel = false
-      app.showDebugPanel = false
-      app.sidebarVisible = true
-      app.searchPanel.mode = smWorkspace
-      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
-      app.searchPanel.show(ed))
+    proc() = app.showWorkspaceSearch())
   app.commandPalette.registerCommand("edit.undo", "Undo", "Undo last action", ccEdit, "Ctrl+Z",
     proc() =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
@@ -355,6 +348,9 @@ template registerPaletteCommands*(app: untyped): untyped =
   app.commandPalette.registerCommand("editor.toggleAutoIndent", "Toggle Auto Indent", "Enable or disable smart auto-indent on Enter", ccEdit, "",
     proc() =
       app.config.autoIndent = not app.config.autoIndent
+      for i in 0 ..< app.buffers.len:
+        if not app.buffers[i].isImage:
+          app.buffers[i].ed.smartIndent = app.config.autoIndent
       saveAppConfig(app))
 
   app.commandPalette.registerCommand("editor.toggleAutoClose", "Toggle Auto Close Brackets", "Enable or disable auto-closing of brackets and quotes", ccEdit, "",
@@ -390,75 +386,18 @@ template registerPaletteCommands*(app: untyped): untyped =
         saveAppConfig(app)
         discard app.notificationManager.info("Tab size: " & $app.config.tabSize))
   app.commandPalette.registerCommand("editor.formatDocument", "Format Document", "Format the current document via LSP", ccEdit, "Shift+Alt+F",
-    proc() =
-      if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
-        return
-      let b = app.buffers[app.currentBuffer]
-      let lang = languageIdFor(b.path)
-      if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
-        discard app.notificationManager.info("Format Document is not available for this file type")
-        return
-      if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
-        discard app.notificationManager.info("LSP is not ready")
-        return
-      app.lspThread.requestFormatting(b.path))
+    proc() = app.formatDocument())
 
   app.commandPalette.registerCommand("editor.formatSelection", "Format Selection", "Format the current selection via LSP", ccEdit, "",
-    proc() =
-      if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
-        return
-      let b = app.buffers[app.currentBuffer]
-      let lang = languageIdFor(b.path)
-      if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
-        discard app.notificationManager.info("Format Selection is not available for this file type")
-        return
-      if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
-        discard app.notificationManager.info("LSP is not ready")
-        return
-      let rangeOpt = lspRangeForSelection(b.ed)
-      if rangeOpt.isNone:
-        discard app.notificationManager.info("No selection to format")
-        return
-      app.lspThread.requestRangeFormatting(b.path, rangeOpt.get()))
+    proc() = app.formatSelection())
 
   app.commandPalette.registerCommand("editor.renameSymbol", "Rename Symbol", "Rename the symbol under the cursor via LSP", ccEdit, "F2",
-    proc() =
-      if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
-        return
-      let b = app.buffers[app.currentBuffer]
-      let lang = languageIdFor(b.path)
-      if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
-        discard app.notificationManager.info("Rename Symbol is not available for this file type")
-        return
-      if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
-        discard app.notificationManager.info("LSP is not ready")
-        return
-      let line = b.ed.currentLine
-      let col = b.ed.currentCol
-      app.inputDialog.title = "Rename Symbol"
-      app.inputDialog.prompt = "Enter new name:"
-      app.inputDialog.text = ""
-      app.inputDialog.centerOnScreen(app.width, app.height)
-      app.inputDialog.onResult = proc(confirmed: bool, text: string) =
-        if confirmed and text.len > 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-          app.lspThread.requestRename(b.path, line, col, text)
-      app.inputDialog.show())
+    proc() = app.renameSymbol())
 
   app.commandPalette.registerCommand("editor.findReferences", "Find References", "Find all references to the symbol under the cursor via LSP", ccEdit, "Shift+F12",
-    proc() =
-      if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
-        return
-      let b = app.buffers[app.currentBuffer]
-      let lang = languageIdFor(b.path)
-      if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
-        discard app.notificationManager.info("Find References is not available for this file type")
-        return
-      if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
-        discard app.notificationManager.info("LSP is not ready")
-        return
-      app.lspThread.requestReferences(b.path, b.ed.currentLine, b.ed.currentCol))
+    proc() = app.findReferences())
 
-  app.commandPalette.registerCommand("workbench.gotoSymbol", "Go to Symbol in File", "List and jump to symbols in the current file via LSP", ccView, "Ctrl+Shift+O",
+  app.commandPalette.registerCommand("workbench.gotoSymbol", "Go to Symbol in File", "List and jump to symbols in the current file via LSP", ccView, "",
     proc() =
       if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
         return
@@ -487,7 +426,7 @@ template registerPaletteCommands*(app: untyped): untyped =
       # Send the query via LSP workspace symbols as a proxy for filtered document symbols.
       app.lspThread.requestWorkspaceSymbols(arg))
 
-  app.commandPalette.registerCommand("workbench.gotoSymbolInWorkspace", "Go to Symbol in Workspace", "Search and jump to symbols across the workspace via LSP", ccView, "Ctrl+T",
+  app.commandPalette.registerCommand("workbench.gotoSymbolInWorkspace", "Go to Symbol in Workspace", "Search and jump to symbols across the workspace via LSP", ccView, "",
     proc() =
       if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
         discard app.notificationManager.info("LSP is not ready")

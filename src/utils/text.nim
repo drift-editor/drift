@@ -7,6 +7,18 @@ proc detectLineEnding*(text: string): LineEnding =
   elif text.contains("\r"): leCr
   else: leLf
 
+proc normalizeNewlines*(text: string): string =
+  ## Convert CRLF and lone CR to LF, matching SynEdit's internal buffer.
+  result = newStringOfCap(text.len)
+  var i = 0
+  while i < text.len:
+    if text[i] == '\C':
+      if i + 1 < text.len and text[i + 1] == '\L': inc i
+      result.add '\L'
+    else:
+      result.add text[i]
+    inc i
+
 proc truncateText*(text: string, font: Font, maxWidth: int): string =
   if maxWidth <= 0:
     return ""

@@ -1,4 +1,5 @@
 proc paneTabsBounds(app: App; layout: EditorLayout; paneId: int): coords.Rect
+proc requestCloseBuffer*(app: App; idx: int)
 
 proc bufferIndexById(app: App; bufferId: int): int =
   for i, b in app.buffers:
@@ -26,7 +27,7 @@ proc ensurePaneTabBar(app: App; paneId: int): TabBar =
         discard
     bar.onTabClose = proc(id: string) =
       try:
-        app.closeBuffer(app.bufferIndexById(parseInt(id)))
+        app.requestCloseBuffer(app.bufferIndexById(parseInt(id)))
       except ValueError:
         discard
     bar.onTabMiddleClose = bar.onTabClose
@@ -243,11 +244,16 @@ proc cloneBufferIntoPane(app: App; sourceIdx, paneId: int): int =
   app.bufferLines[result] = app.bufferLines[sourceIdx]
   app.rebuildPaneTabs(paneId)
 
-proc copyTextPreservingView(app: App; targetIdx: int; text: string; changed: bool) =
+proc copyTextPreservingView(app: App; targetIdx: int; text: string; changed: bool;
+                            eolOverride = ""; encodingOverride = "") =
   let line = app.buffers[targetIdx].ed.currentLine
   let col = app.buffers[targetIdx].ed.currentCol
   let firstLine = app.buffers[targetIdx].ed.firstLine.int
   app.buffers[targetIdx].ed.setText(text)
+  if eolOverride.len > 0:
+    app.buffers[targetIdx].ed.eol = eolOverride
+  if encodingOverride.len > 0:
+    app.buffers[targetIdx].ed.encoding = encodingOverride
   app.buffers[targetIdx].ed.gotoLine(line + 1, col)
   let maxFirstLine = max(0, text.countLines() - 1)
   let restoredFirstLine = min(firstLine, maxFirstLine)
@@ -266,12 +272,15 @@ proc reloadBufferFromDisk(app: App; idx: int; path: string): bool =
   ## Reload buffer text from disk while keeping the view and cursor position.
   if idx < 0 or idx >= app.buffers.len:
     return false
-  var text: string
+  var raw: string
   try:
-    text = readFile(path)
+    raw = readFile(path)
   except CatchableError:
     return false
-  app.copyTextPreservingView(idx, text, false)
+  let decoded = decodeFileText(raw)
+  if decoded.binary:
+    return false
+  app.copyTextPreservingView(idx, decoded.text, false, "", decoded.encoding)
   app.buffers[idx].lastSaveTick = getTicks()
   app.buffers[idx].lastChanged = false
   app.lastDiffLines[idx] = getDiffLines(path)
@@ -295,7 +304,10 @@ proc handleWatchedFileModified*(app: App; path: string) =
         readable = false
       if not readable:
         break
-      if diskText == app.buffers[i].ed.fullText():
+      let decoded = decodeFileText(diskText)
+      if decoded.binary:
+        break
+      if normalizeNewlines(decoded.text) == app.buffers[i].ed.fullText():
         # Same content (usually our own save landing on disk): do not reload.
         app.buffers[i].lastSaveTick = getTicks()
         app.buffers[i].lastChanged = false
@@ -358,7 +370,8 @@ proc syncDocumentViews(app: App) =
     for targetIdx in 0 ..< app.buffers.len:
       if targetIdx != sourceIdx and
          app.buffers[targetIdx].documentId == source.documentId:
-        app.copyTextPreservingView(targetIdx, text, changed)
+        app.copyTextPreservingView(targetIdx, text, changed, source.ed.eol,
+                                   source.ed.encoding)
     app.buffers[sourceIdx].syncedCacheId = source.ed.cacheId
 
 proc splitActiveEditor(app: App; orientation: SplitOrientation) =
@@ -404,19 +417,71 @@ proc moveActiveTabToNextPane(app: App) =
   app.focusPane(targetId)
   app.focus = afEditor
 
-proc closeBufferTargets(app: App; targetIds: seq[int]) =
+proc requestQuitConfirmation*(app: App): bool =
+  ## Returns true when it is safe to exit immediately. If any buffer has
+  ## unsaved changes, opens a Save / Don't Save / Cancel dialog and sets
+  ## `app.quitRequested` once the user confirms.
+  if app.dialogManager != nil and app.dialogManager.isModalActive():
+    return false
+  var dirtyIds: seq[int] = @[]
+  var dirtyNames: seq[string] = @[]
+  var seenDocs: seq[int] = @[]
+  for b in app.buffers:
+    if b.isImage or b.diffPath.len > 0 or not b.ed.changed:
+      continue
+    if b.documentId in seenDocs:
+      continue
+    seenDocs.add b.documentId
+    dirtyIds.add b.id
+    dirtyNames.add(if b.path.len > 0: b.path.extractFilename else: "untitled")
+  if dirtyIds.len == 0:
+    return true
+  let label = if dirtyIds.len == 1: "1 tab has unsaved changes: "
+              else: $dirtyIds.len & " tabs have unsaved changes: "
+  let message = label & dirtyNames.join(", ") & ". Save before quitting?"
+  if app.dialogManager == nil:
+    app.dialogManager = newDialogManager()
+  let dlg = newSaveDialog(message, app.uiFont, proc(res: DialogResult) =
+    if res == drCancel or res == drNone:
+      return
+    if res == drSave:
+      for bid in dirtyIds:
+        let idx = app.bufferIndexById(bid)
+        if idx < 0:
+          continue
+        let b = app.buffers[idx]
+        if b.path.len == 0 or b.isImage or b.diffPath.len > 0 or
+           not app.saveBuffer(idx, silent = true):
+          if app.notificationManager != nil:
+            discard app.notificationManager.warning(
+              "Some files could not be saved; quit cancelled")
+          return
+    app.quitRequested = true
+  )
+  dlg.centerOnScreen(app.width, app.height)
+  app.dialogManager.show(dlg)
+  false
+
+proc closeBufferTargets(app: App; targetIds: seq[int];
+                        closeEmptyPane = true): bool =
+  result = true
   for bid in targetIds:
     let idx = app.bufferIndexById(bid)
     if idx >= 0:
-      app.closeBuffer(idx)
+      app.closeBuffer(idx, closeEmptyPane = closeEmptyPane)
+    if app.bufferIndexById(bid) >= 0:
+      result = false
 
-proc requestCloseBufferIds*(app: App; targetIds: seq[int]) =
+proc requestCloseBufferIds*(app: App; targetIds: seq[int];
+                            closeEmptyPane = true;
+                            onFinished: proc(allClosed: bool) = nil) =
   ## Close a set of buffers, confirming first when any has unsaved changes.
   var ids: seq[int] = @[]
   for bid in targetIds:
     if bid notin ids and app.bufferIndexById(bid) >= 0:
       ids.add bid
   if ids.len == 0:
+    if onFinished != nil: onFinished(true)
     return
   var dirtyIds: seq[int] = @[]
   var dirtyNames: seq[string] = @[]
@@ -426,10 +491,19 @@ proc requestCloseBufferIds*(app: App; targetIds: seq[int]) =
       continue
     let b = app.buffers[idx]
     if not b.isImage and b.diffPath.len == 0 and b.ed.changed:
-      dirtyIds.add bid
-      dirtyNames.add(if b.path.len > 0: b.path.extractFilename else: "untitled")
+      # If another pane still shows the same document, closing this view
+      # cannot lose the unsaved edits.
+      var hasOtherView = false
+      for other in app.buffers:
+        if other.id notin ids and other.documentId == b.documentId:
+          hasOtherView = true
+          break
+      if not hasOtherView:
+        dirtyIds.add bid
+        dirtyNames.add(if b.path.len > 0: b.path.extractFilename else: "untitled")
   if dirtyIds.len == 0:
-    app.closeBufferTargets(ids)
+    let allClosed = app.closeBufferTargets(ids, closeEmptyPane)
+    if onFinished != nil: onFinished(allClosed)
     return
   let label = if dirtyIds.len == 1: "1 tab has unsaved changes: "
               else: $dirtyIds.len & " tabs have unsaved changes: "
@@ -438,6 +512,7 @@ proc requestCloseBufferIds*(app: App; targetIds: seq[int]) =
     app.dialogManager = newDialogManager()
   let dlg = newSaveDialog(message, app.uiFont, proc(res: DialogResult) =
     if res == drCancel or res == drNone:
+      if onFinished != nil: onFinished(false)
       return
     var toClose = ids
     if res == drSave:
@@ -456,10 +531,17 @@ proc requestCloseBufferIds*(app: App; targetIds: seq[int]) =
         if app.notificationManager != nil:
           discard app.notificationManager.warning(
             $failed.len & " tab(s) could not be saved and were kept open")
-    app.closeBufferTargets(toClose)
+    let allClosed = app.closeBufferTargets(toClose, closeEmptyPane)
+    if onFinished != nil: onFinished(allClosed)
   )
   dlg.centerOnScreen(app.width, app.height)
   app.dialogManager.show(dlg)
+
+proc requestCloseBuffer*(app: App; idx: int) =
+  ## Close one buffer, prompting when it has unsaved changes.
+  if idx < 0 or idx >= app.buffers.len:
+    return
+  app.requestCloseBufferIds(@[app.buffers[idx].id])
 
 proc closeBulkInPane(app: App; paneId: int; anchorTabId: string;
                      mode: BulkCloseMode) =
@@ -662,17 +744,9 @@ proc finishTabDrag*(app: App; sourcePaneId: int; tabId: string;
     return false
   app.moveBufferToPaneAt(bufferId, sourcePaneId, targetPaneId, dropIndex)
 
-proc closeActivePane(app: App) =
-  if app.editorTree == nil or app.editorTree.kind == epnLeaf:
+proc finishCloseActivePane(app: App; closingId, focusTarget: int) =
+  if app.editorTree == nil or app.editorTree.findPaneNode(closingId) == nil:
     return
-  let closingId = app.activePaneId
-  let node = app.editorTree.findPaneNode(closingId)
-  if node == nil:
-    return
-  let focusTarget = app.editorTree.nextPaneId(closingId)
-  let bufferIds = node.pane.bufferIds
-  for bufferId in bufferIds:
-    app.closeBuffer(app.bufferIndexById(bufferId), closeEmptyPane = false)
   var newTree = app.editorTree
   discard newTree.removePane(closingId)
   app.editorTree = newTree
@@ -682,6 +756,23 @@ proc closeActivePane(app: App) =
   else:
     app.currentBuffer = -1
     app.activePaneId = -1
+
+proc closeActivePane(app: App) =
+  if app.editorTree == nil or app.editorTree.kind == epnLeaf:
+    return
+  let closingId = app.activePaneId
+  let node = app.editorTree.findPaneNode(closingId)
+  if node == nil:
+    return
+  let focusTarget = app.editorTree.nextPaneId(closingId)
+  let bufferIds = node.pane.bufferIds
+  if bufferIds.len == 0:
+    app.finishCloseActivePane(closingId, focusTarget)
+    return
+  app.requestCloseBufferIds(bufferIds, closeEmptyPane = false,
+    onFinished = proc(allClosed: bool) =
+      if allClosed:
+        app.finishCloseActivePane(closingId, focusTarget))
 
 proc editorLayoutFor(app: App; bounds: coords.Rect): EditorLayout =
   layoutEditor(app.editorTree, PaneBounds(x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h))

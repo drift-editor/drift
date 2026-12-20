@@ -325,32 +325,20 @@ template buildEditorRoot*(app, layout): Node =
       leNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.contextMenu.clear()
         let anchor = n.bounds
-        app.contextMenu.addItem("le_lf", "LF", proc() =
+        template setBufferEol(style: string) =
           if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
              not app.buffers[app.currentBuffer].isImage:
-            var text = app.buffers[app.currentBuffer].ed.fullText()
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
-            app.buffers[app.currentBuffer].ed.setText(text)
+            let docId = app.buffers[app.currentBuffer].documentId
+            app.buffers[app.currentBuffer].ed.eol = style
             app.buffers[app.currentBuffer].ed.markChanged()
-            app.updateStatus())
-        app.contextMenu.addItem("le_crlf", "CRLF", proc() =
-          if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
-             not app.buffers[app.currentBuffer].isImage:
-            var text = app.buffers[app.currentBuffer].ed.fullText()
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
-            text = text.replace("\n", "\r\n")
-            app.buffers[app.currentBuffer].ed.setText(text)
-            app.buffers[app.currentBuffer].ed.markChanged()
-            app.updateStatus())
-        app.contextMenu.addItem("le_cr", "CR", proc() =
-          if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
-             not app.buffers[app.currentBuffer].isImage:
-            var text = app.buffers[app.currentBuffer].ed.fullText()
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
-            text = text.replace("\n", "\r")
-            app.buffers[app.currentBuffer].ed.setText(text)
-            app.buffers[app.currentBuffer].ed.markChanged()
-            app.updateStatus())
+            for i in 0 ..< app.buffers.len:
+              if app.buffers[i].documentId == docId and
+                 not app.buffers[i].isImage:
+                app.buffers[i].ed.eol = style
+            app.updateStatus()
+        app.contextMenu.addItem("le_lf", "LF", proc() = setBufferEol("\L"))
+        app.contextMenu.addItem("le_crlf", "CRLF", proc() = setBufferEol("\C\L"))
+        app.contextMenu.addItem("le_cr", "CR", proc() = setBufferEol("\C"))
         app.contextMenu.showAt(anchor.x, anchor.y - app.contextMenu.bounds.h, app.width, app.height)
         true
       statusNode.addChild(leNode)
@@ -366,7 +354,12 @@ template buildEditorRoot*(app, layout): Node =
       encNode.onMouseDown = proc(n: Node, e: Event): bool =
         app.contextMenu.clear()
         let anchor = n.bounds
-        app.contextMenu.addItem("enc_utf8", "UTF-8 (current)", proc() = discard)
+        let currentEncoding = if app.currentBuffer >= 0 and
+                                 app.currentBuffer < app.buffers.len:
+          app.buffers[app.currentBuffer].ed.encoding
+        else:
+          "UTF-8"
+        app.contextMenu.addItem("enc_utf8", currentEncoding & " (current)", proc() = discard)
         app.contextMenu.addItem("enc_latin1", "Re-open as Latin-1", proc() =
           if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
             let path = app.buffers[app.currentBuffer].path

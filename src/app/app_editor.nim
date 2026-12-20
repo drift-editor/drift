@@ -26,26 +26,24 @@ proc handleEditorInput*(app: App; paneId: int; e: Event;
         text.add c
       if text.len == 1:
         let ch = text[0]
-        if shouldSkipOver(acEd[], ch):
-          acEd[].gotoPos(acEd[].cursor + 1)
-          edEvent = default Event
-        elif shouldAutoClose(acEd[], ch):
-          let closing = pairClose(ch)
-          if closing != '\0':
-            let insertPos = acEd[].cursor
-            acEd[].insertText($ch & $closing)
-            acEd[].gotoPos(insertPos + 1)
+        # With a selection, SynEdit.insertChar knows how to wrap openers and
+        # replace closers; intercepting here would destroy the selection.
+        if not acEd[].hasSelection():
+          if shouldSkipOver(acEd[], ch):
+            acEd[].gotoPos(acEd[].cursor + 1)
             edEvent = default Event
+          elif shouldAutoClose(acEd[], ch):
+            let closing = pairClose(ch)
+            if closing != '\0':
+              let insertPos = acEd[].cursor
+              acEd[].insertText($ch & $closing)
+              acEd[].gotoPos(insertPos + 1)
+              edEvent = default Event
     elif edEvent.kind == KeyDownEvent and edEvent.key == KeyBackspace and
          edEvent.mods == {}:
       if shouldDeletePair(acEd[]):
-        let pos = acEd[].cursor
-        var full = acEd[].fullText()
-        if pos > 0 and pos < full.len:
-          full = full[0 ..< pos - 1] & full[pos + 1 .. ^1]
-          acEd[].setText(full)
-          acEd[].gotoPos(pos - 1)
-        edEvent = default Event
+        if acEd[].deletePair():
+          edEvent = default Event
 
   let immediate = app.buffers[idx].ed.handleInput(edEvent, bounds, focused)
   app.syncDocumentViews()

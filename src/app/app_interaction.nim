@@ -263,7 +263,7 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
           app.contextMenu.clear()
           app.contextMenu.addItem("close", "Close", proc() =
             try:
-              app.closeBuffer(app.bufferIndexById(parseInt(tabId)))
+              app.requestCloseBuffer(app.bufferIndexById(parseInt(tabId)))
             except ValueError:
               discard)
           app.contextMenu.addItem("closeOthers", "Close Others", proc() =
@@ -758,7 +758,7 @@ proc dispatchInputEvent*(app: App; e: Event; layout: AppLayout;
   of QuitEvent, WindowCloseEvent:
     app.cancelActiveInteraction()
     ctl.consumed = true
-    return true
+    return app.requestQuitConfirmation()
   of WindowResizeEvent:
     app.width = e.x
     app.height = e.y

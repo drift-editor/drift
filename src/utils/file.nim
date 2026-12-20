@@ -12,6 +12,12 @@ proc isBinaryFile*(path: string): bool =
     defer: f.close()
     var buf: array[8192, char]
     let read = f.readChars(toOpenArray(buf, 0, buf.len - 1))
+    # UTF-16 files carry NUL bytes for ASCII text; the BOM marks them as text.
+    if read >= 2:
+      let b0 = ord(buf[0])
+      let b1 = ord(buf[1])
+      if (b0 == 0xFF and b1 == 0xFE) or (b0 == 0xFE and b1 == 0xFF):
+        return false
     for i in 0 ..< read:
       if buf[i] == '\0':
         return true

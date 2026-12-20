@@ -77,8 +77,7 @@ proc updateStatus(app: App) =
       app.statusBar.encodingIndex = -1
     else:
       let modified = if b.ed.changed: " *" else: ""
-      let text = b.ed.fullText
-      let lineEnding = detectLineEnding(text)
+      let lineEnding = b.ed.eolName
       let lang = langToString(b.ed.lang)
       currLine = b.ed.currentLine
       currCol = b.ed.currentCol
@@ -88,8 +87,8 @@ proc updateStatus(app: App) =
         @[name & modified]
       rightSections = @[
         "Ln " & $(currLine + 1) & ", Col " & $(currCol + 1),
-        "UTF-8",
-        $lineEnding,
+        b.ed.encoding,
+        lineEnding,
         lang,
         app.lspStatusString(),
         app.dapStatusString(),

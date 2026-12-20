@@ -260,9 +260,19 @@ proc hideAll*(manager: DialogManager) =
   manager.dialogs = @[]
 
 proc handleInput*(manager: DialogManager, event: Event): bool =
-  if manager.dialogs.len > 0:
-    return manager.dialogs[^1].handleInput(event)
-  false
+  if manager.dialogs.len == 0:
+    return false
+  result = manager.dialogs[^1].handleInput(event)
+  # A handled event may close the top dialog (Esc/Enter/button). Drop the
+  # hidden dialog so isModalActive() returns false again; keep any dialog the
+  # callback itself opened.
+  if result:
+    var i = 0
+    while i < manager.dialogs.len:
+      if not manager.dialogs[i].isVisible:
+        manager.dialogs.delete(i)
+      else:
+        inc i
 
 proc render*(manager: DialogManager, viewportW, viewportH: int) =
   for dialog in manager.dialogs:
