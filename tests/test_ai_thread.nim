@@ -46,11 +46,42 @@ var cfg = defaultConfig()
 cfg.aiAgent = "opencode"
 let opencodeCmd = buildAICommand(cfg)
 assertEq(opencodeCmd.error, "", "opencode command has no error")
-if opencodeCmd.cmd == "npx":
+if opencodeCmd.cmd.endsWith("npx"):
   assertEq(opencodeCmd.args, @["-y", "opencode-ai", "acp"],
            "opencode npx fallback args")
 else:
   assertEq(opencodeCmd.args, @["acp"], "installed opencode uses acp arg")
+
+# --- resolveAgentBinary searches fallback install directories ---
+let binDir = getTempDir() / "drift_agent_bin_test"
+removeDir(binDir)
+createDir(binDir)
+let fakeAgent = binDir / ("fake-agent" & ExeExt)
+writeFile(fakeAgent, "#!/bin/sh\n")
+assertEq(resolveAgentBinary("fake-agent", searchDirs = @[binDir]),
+         fakeAgent, "resolver finds agent outside PATH")
+assertEq(resolveAgentBinary("missing-agent-xyz", searchDirs = @[binDir]), "",
+         "resolver returns empty when agent is absent")
+
+# --- custom command parsing keeps quoted paths ---
+cfg = defaultConfig()
+cfg.aiAgent = "custom"
+cfg.aiCommand = "\"/opt/My Agents/agent\" --flag value"
+let customCmd = buildAICommand(cfg)
+assertEq(customCmd.error, "", "quoted custom command parses")
+assertEq(customCmd.cmd, "/opt/My Agents/agent", "quoted executable path is preserved")
+assertEq(customCmd.args, @["--flag", "value"], "custom args preserved")
+
+# --- claude missing bridge gives an actionable message ---
+cfg = defaultConfig()
+cfg.aiAgent = "claude"
+let claudeCmd = buildAICommand(cfg)
+if claudeCmd.cmd.len == 0:
+  assert "claude-code-acp" in claudeCmd.error, "claude error names the bridge"
+  assert "npm install -g @anthropic-ai/claude-code-acp" in claudeCmd.error,
+         "claude error includes install hint"
+else:
+  assert claudeCmd.cmd.endsWith("claude-code-acp"), "claude uses the ACP bridge"
 
 cfg.aiAgent = "unsupported_provider"
 cfg.aiModel = "gpt-4"

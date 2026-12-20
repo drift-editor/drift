@@ -2,7 +2,7 @@
 ## Communicates with Kimi Code CLI via ACP (Agent Communication Protocol)
 ## ACP is JSON-RPC 2.0 over stdio.
 
-import std/[options, json, os, osproc, strutils, streams, atomics]
+import std/[options, json, os, osproc, strutils, streams, atomics, cmdline]
 when defined(windows):
   import std/winlean
 else:
@@ -596,21 +596,91 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
 #  Main thread procedure
 # ---------------------------------------------------------------------------
 
-proc findOpencodeBinary(): string =
-  ## Prefer the installed OpenCode CLI. It is newer and more reliable than the
-  ## legacy npm `opencode-ai` shim, which can fail session/new with an
-  ## "OpenCode service failure". Also check the standard install location when
-  ## a GUI app starts without the user's shell PATH.
-  let envBin = getEnv("OPENCODE_BIN").strip()
-  if envBin.len > 0 and fileExists(envBin):
-    return envBin
-  let onPath = findExe("opencode")
+proc defaultAgentSearchDirs*(): seq[string] =
+  ## Directories where agent CLIs commonly live but GUI-launched apps often do
+  ## not have in PATH (Finder-launched macOS apps get a minimal PATH).
+  let home = getHomeDir()
+  result = @[
+    home / ".local" / "bin",
+    home / ".kimi-code" / "bin",
+    home / ".volta" / "bin",
+    home / ".opencode" / "bin",
+    home / ".bun" / "bin",
+    home / "Library" / "pnpm",
+    home / ".npm-global" / "bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ]
+  let appData = getEnv("APPDATA")
+  if appData.len > 0:
+    result.add appData / "npm"
+    result.add home / ".bun" / "bin"
+
+proc findOnPathRaw(command: string): string =
+  ## Search PATH without resolving symlinks. `findExe` resolves a Volta shim
+  ## such as `~/.volta/bin/gemini` to `volta-shim`, and invoking that target
+  ## directly fails ("volta-shim should not be called directly").
+  when defined(windows):
+    var names = @[command]
+    if splitFile(command).ext.len == 0:
+      for ext in getEnv("PATHEXT").split(';'):
+        if ext.len > 0:
+          names.add command & ext
+    for dir in getEnv("PATH").split(PathSep):
+      let d = dir.strip(chars = {'"'})
+      if d.len == 0: continue
+      for name in names:
+        let candidate = d / name
+        if fileExists(candidate):
+          return candidate
+  else:
+    for dir in getEnv("PATH").split(PathSep):
+      if dir.len == 0: continue
+      let candidate = dir / command
+      if fileExists(candidate):
+        return candidate
+  ""
+
+proc resolveAgentBinary*(command: string; searchDirs: seq[string] = @[];
+                         envOverride = ""): string =
+  ## Locate an agent executable. Checks an optional environment override, the
+  ## PATH (preserving symlink names), and then the common per-tool install
+  ## directories.
+  if command.len == 0:
+    return ""
+  if envOverride.len > 0:
+    let override = getEnv(envOverride).strip()
+    if override.len > 0 and fileExists(override):
+      return override
+  let exeName = if command.endsWith(ExeExt): command else: command & ExeExt
+  if command.contains(DirSep) or command.contains(AltSep) or command.isAbsolute:
+    return (if fileExists(command): command else: "")
+  let rawPath = findOnPathRaw(command)
+  if rawPath.len > 0:
+    return rawPath
+  let onPath = findExe(command)
   if onPath.len > 0:
     return onPath
-  let homeBin = getHomeDir() / ".opencode" / "bin" / ("opencode" & ExeExt)
-  if fileExists(homeBin):
-    return homeBin
+  let dirs = if searchDirs.len > 0: searchDirs else: defaultAgentSearchDirs()
+  for dir in dirs:
+    let candidate = dir / exeName
+    if fileExists(candidate):
+      return candidate
   ""
+
+proc requireAgentBinary(command, envOverride, installHint: string): tuple[cmd, error: string] =
+  let found = resolveAgentBinary(command, envOverride = envOverride)
+  if found.len > 0:
+    return (found, "")
+  ("", command & " not found. " & installHint)
+
+proc parseCommandLine(command: string): seq[string] =
+  if command.strip().len == 0:
+    return @[]
+  try:
+    result = parseCmdLine(command)
+  except ValueError:
+    result = command.splitWhitespace()
 
 proc buildAICommand*(config: AppConfig): tuple[cmd: string, args: seq[string], error: string] =
   ## Build the ACP-compatible command for the configured AI provider.
@@ -619,47 +689,78 @@ proc buildAICommand*(config: AppConfig): tuple[cmd: string, args: seq[string], e
 
   case provider
   of "", "kimi":
+    let bin = requireAgentBinary("kimi", "KIMI_BIN",
+      "Install Kimi Code CLI and ensure `kimi` is in PATH or ~/.kimi-code/bin.")
+    if bin.error.len > 0:
+      return ("", @[], bin.error)
     result.args = @["acp"]
     if config.aiModel.len > 0:
       result.args = @["--model", config.aiModel, "acp"]
-    result.cmd = "kimi"
+    result.cmd = bin.cmd
   of "claude":
     # Requires the claude-code-acp bridge (e.g. npm install -g @anthropic-ai/claude-code-acp)
-    result.cmd = "claude-code-acp"
+    let bin = requireAgentBinary("claude-code-acp", "CLAUDE_CODE_ACP_BIN",
+      "Install the Claude ACP bridge with: npm install -g @anthropic-ai/claude-code-acp")
+    if bin.error.len > 0:
+      return ("", @[], bin.error)
+    result.cmd = bin.cmd
     result.args = @[]
   of "opencode":
-    let localBin = findOpencodeBinary()
+    let localBin = resolveAgentBinary("opencode", envOverride = "OPENCODE_BIN")
     if localBin.len > 0:
       result.cmd = localBin
       result.args = @["acp"]
     else:
       # Fallback for machines without the OpenCode CLI installed.
-      result.cmd = "npx"
+      let npxBin = resolveAgentBinary("npx", envOverride = "NPX_BIN")
+      if npxBin.len == 0:
+        return ("", @[],
+          "OpenCode CLI and npx were not found. Install OpenCode or add " &
+          "`opencode` to PATH.")
+      result.cmd = npxBin
       result.args = @["-y", "opencode-ai", "acp"]
   of "gemini":
     # Requires the Gemini CLI with ACP support (e.g. gemini --acp)
-    result.cmd = "gemini"
+    let bin = requireAgentBinary("gemini", "GEMINI_BIN",
+      "Install Gemini CLI with ACP support and ensure `gemini` is in PATH.")
+    if bin.error.len > 0:
+      return ("", @[], bin.error)
+    result.cmd = bin.cmd
     result.args = @["--acp"]
   of "codex":
     # Requires the OpenAI Codex CLI with ACP support (e.g. codex acp)
-    result.cmd = "codex"
+    let bin = requireAgentBinary("codex", "CODEX_BIN",
+      "Install Codex CLI with ACP support and ensure `codex` is in PATH.")
+    if bin.error.len > 0:
+      return ("", @[], bin.error)
+    result.cmd = bin.cmd
     result.args = @["acp"]
   of "cursor":
     # Requires the Cursor CLI/agent with ACP support (e.g. cursor-agent acp)
-    result.cmd = "cursor-agent"
+    let bin = requireAgentBinary("cursor-agent", "CURSOR_AGENT_BIN",
+      "Install Cursor CLI (cursor-agent) and ensure it is in PATH.")
+    if bin.error.len > 0:
+      return ("", @[], bin.error)
+    result.cmd = bin.cmd
     result.args = @["acp"]
   of "custom":
     if config.aiCommand.len == 0:
       return ("", @[], "Custom AI provider requires aiCommand")
-    let parts = config.aiCommand.splitWhitespace()
-    result.cmd = parts[0]
+    let parts = parseCommandLine(config.aiCommand)
+    if parts.len == 0:
+      return ("", @[], "Custom AI provider aiCommand is empty")
+    let resolved = resolveAgentBinary(parts[0])
+    result.cmd = if resolved.len > 0: resolved else: parts[0]
     result.args = if parts.len > 1: parts[1..^1] else: @[]
   else:
     if isHttpAgent(provider):
       return ("", @[], provider.capitalizeAscii() & " is a built-in HTTP provider; set aiBaseUrl and aiApiKey")
     if config.aiCommand.len > 0:
-      let parts = config.aiCommand.splitWhitespace()
-      result.cmd = parts[0]
+      let parts = parseCommandLine(config.aiCommand)
+      if parts.len == 0:
+        return ("", @[], "aiCommand is empty")
+      let resolved = resolveAgentBinary(parts[0])
+      result.cmd = if resolved.len > 0: resolved else: parts[0]
       result.args = if parts.len > 1: parts[1..^1] else: @[]
     else:
       return ("", @[], "Unsupported AI provider: " & config.aiAgent & "; set aiCommand or choose a built-in provider")
