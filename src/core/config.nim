@@ -43,6 +43,7 @@ type
     closedTabHistorySize*: int
     clipboardHistorySize*: int
     pinnedRecentFiles*: seq[string]
+    pinnedTabs*: seq[string]
     searchCaseSensitive*: bool
     searchUseRegex*: bool
     searchWholeWord*: bool
@@ -103,6 +104,7 @@ proc defaultConfig*(): AppConfig =
     closedTabHistorySize: 20,
     clipboardHistorySize: 10,
     pinnedRecentFiles: @[],
+    pinnedTabs: @[],
     searchCaseSensitive: false,
     searchUseRegex: false,
     searchWholeWord: false,

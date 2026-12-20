@@ -34,6 +34,7 @@ type
     ikResizeRightPanel
     ikResizeTerminal
     ikResizeSplit
+    ikTabDrag
 
   InteractionState* = enum
     isIdle
@@ -52,6 +53,9 @@ type
     cursor*: CursorKind
     pointerCaptured*: bool
     tag*: int
+    tabId*: string
+    targetPaneId*: int
+    dropIndex*: int
 
   PointerState* = object
     pos*: Point
@@ -107,7 +111,8 @@ proc pointerCaptured*(c: InteractionController): bool {.inline.} =
 proc beginInteraction*(c: InteractionController; kind: InteractionKind;
                        ownerId: string; button: MouseButton; pos: Point;
                        cursor: CursorKind; startValue = 0; paneId = -1;
-                       splitIndex = -1; tag = 0): bool =
+                       splitIndex = -1; tag = 0; tabId = "";
+                       targetPaneId = -1; dropIndex = -1): bool =
   ## Start a captured interaction. Returns false if another interaction is
   ## active; callers should end or cancel it explicitly first.
   if c == nil or c.active.state != isIdle:
@@ -126,7 +131,10 @@ proc beginInteraction*(c: InteractionController; kind: InteractionKind;
     splitIndex: splitIndex,
     cursor: cursor,
     pointerCaptured: true,
-    tag: tag)
+    tag: tag,
+    tabId: tabId,
+    targetPaneId: targetPaneId,
+    dropIndex: dropIndex)
   c.pointer.pressed.incl button
   c.pointer.pos = pos
   c.hover.inside = false

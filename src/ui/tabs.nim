@@ -17,11 +17,18 @@ const
   TabScrollFadeWidth = 16
 
 type
+  BulkCloseMode* = enum
+    bcmOthers
+    bcmRight
+    bcmSaved
+    bcmAll
+
   Tab* = ref object
     id*: string
     title*: string
     isModified*: bool
     isActive*: bool
+    isPinned*: bool
     bounds*: Rect
 
   TabBar* = ref object
@@ -37,6 +44,8 @@ type
     hoverScrollButton*: int
     contentWidth: int
     revealActive: bool
+    draggingTabId*: string
+    dropIndex*: int
 
 # Creation
 
@@ -46,6 +55,7 @@ proc newTab*(id, title: string): Tab =
     title: title,
     isModified: false,
     isActive: false,
+    isPinned: false,
     bounds: rect(0, 0, TabMinWidth, TabHeight)
   )
 
@@ -61,13 +71,46 @@ proc newTabBar*(): TabBar =
     revealActive: false,
     onTabChange: nil,
     onTabClose: nil,
-    tabsDirty: true
+    tabsDirty: true,
+    draggingTabId: "",
+    dropIndex: -1
   )
 
 # Management
 
+proc tabIndex*(bar: TabBar; tabId: string): int =
+  for i, tab in bar.tabs:
+    if tab.id == tabId:
+      return i
+  -1
+
+proc normalizeTabOrder*(bar: TabBar) =
+  ## Pinned tabs always sit before unpinned tabs, preserving relative order
+  ## inside each group.
+  var ordered: seq[Tab] = @[]
+  for tab in bar.tabs:
+    if tab.isPinned:
+      ordered.add(tab)
+  for tab in bar.tabs:
+    if not tab.isPinned:
+      ordered.add(tab)
+  var changed = false
+  for i in 0 ..< ordered.len:
+    if ordered[i] != bar.tabs[i]:
+      changed = true
+      break
+  if changed:
+    bar.tabs = ordered
+    bar.tabsDirty = true
+
 proc addTab*(bar: TabBar, tab: Tab) =
-  bar.tabs.add(tab)
+  if tab.isPinned:
+    var insertAt = 0
+    while insertAt < bar.tabs.len and bar.tabs[insertAt].isPinned:
+      inc insertAt
+    bar.tabs.insert(tab, insertAt)
+  else:
+    bar.tabs.add(tab)
   bar.tabsDirty = true
   if bar.activeTabId.len == 0:
     bar.activeTabId = tab.id
@@ -84,6 +127,9 @@ proc removeTab*(bar: TabBar, tabId: string): bool =
     if tab.id == tabId:
       bar.tabs.delete(i)
       bar.tabsDirty = true
+      if bar.draggingTabId == tabId:
+        bar.draggingTabId = ""
+        bar.dropIndex = -1
       if bar.activeTabId == tabId:
         if bar.tabs.len > 0:
           let newIndex = min(i, bar.tabs.len - 1)
@@ -130,6 +176,8 @@ proc clearTabs*(bar: TabBar) =
   bar.contentWidth = 0
   bar.revealActive = false
   bar.tabsDirty = true
+  bar.draggingTabId = ""
+  bar.dropIndex = -1
 
 proc updateTabTitle*(bar: TabBar, tabId, title: string) =
   for tab in bar.tabs:
@@ -147,8 +195,139 @@ proc updateTabModified*(bar: TabBar, tabId: string, modified: bool) =
         bar.tabsDirty = true
       break
 
+proc setTabPinned*(bar: TabBar, tabId: string; pinned: bool): bool =
+  ## Pin or unpin a tab and keep pinned tabs before unpinned tabs. Pinning
+  ## appends to the pinned group; unpinning moves the tab to the start of the
+  ## unpinned group.
+  let idx = bar.tabIndex(tabId)
+  if idx < 0:
+    return false
+  if bar.tabs[idx].isPinned == pinned:
+    return true
+  var tab = bar.tabs[idx]
+  tab.isPinned = pinned
+  bar.tabs.delete(idx)
+  var insertAt = 0
+  while insertAt < bar.tabs.len and bar.tabs[insertAt].isPinned:
+    inc insertAt
+  if pinned:
+    # insertAt is the end of the pinned group.
+    bar.tabs.insert(tab, insertAt)
+  else:
+    # insertAt is the start of the unpinned group.
+    bar.tabs.insert(tab, insertAt)
+  bar.tabsDirty = true
+  bar.revealActive = true
+  true
+
+proc toggleTabPinned*(bar: TabBar, tabId: string): bool =
+  let idx = bar.tabIndex(tabId)
+  if idx < 0:
+    return false
+  bar.setTabPinned(tabId, not bar.tabs[idx].isPinned)
+
+proc isTabPinned*(bar: TabBar, tabId: string): bool =
+  let idx = bar.tabIndex(tabId)
+  idx >= 0 and bar.tabs[idx].isPinned
+
+proc pinnedCount*(bar: TabBar): int =
+  for tab in bar.tabs:
+    if tab.isPinned:
+      inc result
+
+proc moveTabTo*(bar: TabBar; tabId: string; targetIndex: int): bool =
+  ## Move a tab to an insertion index (0..tabs.len). The final order still
+  ## keeps pinned tabs ahead of unpinned tabs.
+  let sourceIdx = bar.tabIndex(tabId)
+  if sourceIdx < 0:
+    return false
+  var dest = clamp(targetIndex, 0, bar.tabs.len)
+  if dest > sourceIdx:
+    dec dest
+  if dest == sourceIdx:
+    return false
+  var tab = bar.tabs[sourceIdx]
+  bar.tabs.delete(sourceIdx)
+  bar.tabs.insert(tab, clamp(dest, 0, bar.tabs.len))
+  bar.tabsDirty = true
+  bar.revealActive = true
+  bar.normalizeTabOrder()
+  true
+
+proc moveTabBy*(bar: TabBar; tabId: string; delta: int): bool =
+  ## Move a tab left/right without crossing its pinned/unpinned group.
+  if delta == 0:
+    return false
+  let idx = bar.tabIndex(tabId)
+  if idx < 0:
+    return false
+  let target = idx + delta
+  if target < 0 or target >= bar.tabs.len:
+    return false
+  if bar.tabs[target].isPinned != bar.tabs[idx].isPinned:
+    return false
+  swap(bar.tabs[idx], bar.tabs[target])
+  bar.tabsDirty = true
+  bar.revealActive = true
+  true
+
+proc moveTabLeft*(bar: TabBar, tabId: string): bool =
+  bar.moveTabBy(tabId, -1)
+
+proc moveTabRight*(bar: TabBar, tabId: string): bool =
+  bar.moveTabBy(tabId, 1)
+
+proc insertionIndexAt*(bar: TabBar; x: int): int =
+  ## Return the insertion slot for a pointer x coordinate. Each tab's midpoint
+  ## splits its left and right half.
+  for i, tab in bar.tabs:
+    if x < tab.bounds.x + tab.bounds.w div 2:
+      return i
+  bar.tabs.len
+
+proc startTabDrag*(bar: TabBar; tabId: string): bool =
+  if bar.tabIndex(tabId) < 0:
+    return false
+  bar.draggingTabId = tabId
+  bar.dropIndex = -1
+  bar.tabsDirty = true
+  true
+
+proc updateTabDrag*(bar: TabBar; x: int): int =
+  bar.dropIndex = bar.insertionIndexAt(x)
+  bar.tabsDirty = true
+  bar.dropIndex
+
+proc cancelTabDrag*(bar: TabBar) =
+  bar.draggingTabId = ""
+  bar.dropIndex = -1
+  bar.tabsDirty = true
+
+proc bulkCloseTargets*(bar: TabBar; anchorTabId: string;
+                       mode: BulkCloseMode;
+                       includePinned = false): seq[string] =
+  ## Return tab ids that a bulk-close command should close. Pinned tabs are
+  ## protected unless `includePinned` is requested.
+  let anchorIdx = bar.tabIndex(anchorTabId)
+  for i, tab in bar.tabs:
+    if tab.isPinned and not includePinned:
+      continue
+    case mode
+    of bcmOthers:
+      if tab.id != anchorTabId:
+        result.add(tab.id)
+    of bcmRight:
+      if anchorIdx >= 0 and i > anchorIdx:
+        result.add(tab.id)
+    of bcmSaved:
+      if not tab.isModified:
+        result.add(tab.id)
+    of bcmAll:
+      result.add(tab.id)
+
 proc maxScroll(bar: TabBar): int =
   max(0, bar.contentWidth - bar.bounds.w)
+
 
 proc canScrollLeft*(bar: TabBar): bool =
   bar.scrollOffset > 0
@@ -178,6 +357,17 @@ proc scrollBy*(bar: TabBar, delta: int): bool =
 proc scrollPage(bar: TabBar, direction: int): bool =
   let step = max(TabMinWidth, bar.bounds.w div 2)
   bar.scrollBy(direction * step)
+
+proc autoScrollForDrag*(bar: TabBar; x: int): bool =
+  ## Scroll an overflowing bar while a tab is dragged near either edge.
+  if bar.maxScroll <= 0:
+    return false
+  let edge = TabScrollButtonWidth + TabScrollFadeWidth
+  if x < bar.bounds.x + edge:
+    return bar.scrollBy(-TabScrollStep)
+  if x > bar.bounds.x + bar.bounds.w - edge:
+    return bar.scrollBy(TabScrollStep)
+  false
 
 proc updateLayout*(bar: TabBar, font: Font) =
   var widths = newSeq[int](bar.tabs.len)
@@ -398,11 +588,21 @@ proc render*(bar: TabBar, font: Font, bounds: Rect) =
       fillRect(rect(tab.bounds.x + tab.bounds.w - 1, tab.bounds.y + 4, 1, TabHeight - 8), borderColor)
 
     var titleX = tab.bounds.x + TabPadding
+    var reserved = 0
+    if tab.isPinned:
+      let pinInk = if tab.isActive: accentColor else: currentTheme.getColor(tcTextSecondary)
+      let pinY = tab.bounds.y + TabHeight div 2 - 4
+      fillRect(rect(titleX + 2, pinY, 5, 3), pinInk)
+      fillRect(rect(titleX + 1, pinY + 3, 7, 1), pinInk)
+      fillRect(rect(titleX + 4, pinY + 4, 1, 4), pinInk)
+      titleX += 12
+      reserved += 12
     if tab.isModified:
       fillRect(rect(titleX, tab.bounds.y + TabHeight div 2 - 3, 6, 6), warningColor)
       titleX += 10
+      reserved += 10
 
-    let maxTextWidth = tab.bounds.w - TabPadding * 2 - CloseButtonSize - (if tab.isModified: 10 else: 0)
+    let maxTextWidth = tab.bounds.w - TabPadding * 2 - CloseButtonSize - reserved
     var displayTitle = tab.title
     let ellipsis = "..."
     while displayTitle.len > 0 and measureText(font, displayTitle & ellipsis).w > maxTextWidth:
@@ -433,6 +633,16 @@ proc render*(bar: TabBar, font: Font, bounds: Rect) =
     else:
       currentTheme.getColor(tcTextSecondary)
     discard drawText(font, closeTextX, closeTextY, closeText, closeFg, color(0, 0, 0, 0))
+
+  if bar.dropIndex >= 0 and bar.tabs.len > 0:
+    let idx = clamp(bar.dropIndex, 0, bar.tabs.len)
+    let lineX =
+      if idx < bar.tabs.len:
+        bar.tabs[idx].bounds.x
+      else:
+        let last = bar.tabs[^1]
+        last.bounds.x + last.bounds.w
+    fillRect(rect(lineX - 1, bar.bounds.y, 3, TabHeight), accentColor)
 
   let showLeft = bar.canScrollLeft
   let showRight = bar.canScrollRight

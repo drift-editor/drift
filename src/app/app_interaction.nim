@@ -23,6 +23,8 @@ proc cancelActiveInteraction*(app: App) =
   of ikWidgetDrag:
     if active.ownerId == "fileExplorer":
       app.fileExplorer.cancelPointerInteraction()
+  of ikTabDrag:
+    app.cancelTabDrag()
   else:
     discard
 
@@ -110,6 +112,56 @@ proc routeEditorMouse(app: App; paneId: int; e: Event;
   let handled = app.handleEditorInput(paneId, e, editorLayout, focused)
   return handled or activate
 
+proc updateTabDragInteraction(app: App;
+                             active: ptr ActiveInteraction;
+                             e: Event; editorLayout: EditorLayout) =
+  if active.tabId.len == 0:
+    return
+  let sourceBar = app.ensurePaneTabBar(active.paneId)
+  if active.dropIndex < 0 and sourceBar.draggingTabId.len == 0 and
+     e.kind == MouseUpEvent:
+    return
+  var dragging = sourceBar.draggingTabId.len > 0
+  if not dragging:
+    if e.kind != MouseMoveEvent:
+      return
+    if abs(e.x - active.startPos.x) < 4 and abs(e.y - active.startPos.y) < 4:
+      return
+    if not sourceBar.startTabDrag(active.tabId):
+      return
+    dragging = true
+  let target = app.tabDropTargetAt(editorLayout, e.x, e.y, active.paneId)
+  var targetPaneId = target.paneId
+  var targetDropIndex = target.dropIndex
+  if targetPaneId >= 0:
+    let targetBar = app.ensurePaneTabBar(targetPaneId)
+    let inTargetTabs = app.paneTabsBounds(editorLayout, targetPaneId).contains(
+      point(e.x, e.y))
+    if inTargetTabs:
+      discard targetBar.autoScrollForDrag(e.x)
+      if targetBar.tabsDirty:
+        targetBar.updateLayout(app.uiFont)
+      if targetPaneId == active.paneId:
+        targetDropIndex = targetBar.updateTabDrag(e.x)
+      else:
+        targetDropIndex = targetBar.insertionIndexAt(e.x)
+    else:
+      if targetBar.tabsDirty:
+        targetBar.updateLayout(app.uiFont)
+      targetDropIndex = targetBar.tabs.len
+    targetBar.dropIndex = targetDropIndex
+    targetBar.tabsDirty = true
+  for paneId, bar in app.paneTabBars:
+    if paneId != targetPaneId:
+      if bar.dropIndex != -1:
+        bar.dropIndex = -1
+        bar.tabsDirty = true
+  active.targetPaneId = targetPaneId
+  active.dropIndex = targetDropIndex
+  if e.kind == MouseUpEvent:
+    discard app.finishTabDrag(active.paneId, active.tabId,
+                              active.targetPaneId, active.dropIndex)
+
 proc updateActiveInteraction(app: App; e: Event; layout: AppLayout;
                              editorLayout: EditorLayout) =
   let active = addr app.interaction.active
@@ -145,6 +197,8 @@ proc updateActiveInteraction(app: App; e: Event; layout: AppLayout;
     let node = findNodeById(app.rootNode, active.ownerId)
     if node != nil:
       discard bubbleMouse(node, e, mouseKind(e))
+  of ikTabDrag:
+    app.updateTabDragInteraction(active, e, editorLayout)
   of ikNone:
     discard
 
@@ -195,6 +249,49 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
   result = false
   if e.button == RightButton:
     let termH = if app.showTerminal: app.terminalHeight else: 0
+    for entry in editorLayout.panes:
+      let tabsBounds = app.paneTabsBounds(editorLayout, entry.paneId)
+      if tabsBounds.contains(point(e.x, e.y)):
+        let bar = app.ensurePaneTabBar(entry.paneId)
+        if bar.tabsDirty:
+          bar.updateLayout(app.uiFont)
+        let tabHit = bar.hitTest(point(e.x, e.y))
+        if tabHit.kind in {thTab, thClose} and tabHit.tabId.len > 0:
+          let paneId = entry.paneId
+          let tabId = tabHit.tabId
+          let pinned = bar.isTabPinned(tabId)
+          app.contextMenu.clear()
+          app.contextMenu.addItem("close", "Close", proc() =
+            try:
+              app.closeBuffer(app.bufferIndexById(parseInt(tabId)))
+            except ValueError:
+              discard)
+          app.contextMenu.addItem("closeOthers", "Close Others", proc() =
+            app.closeOtherTabsInPane(paneId, tabId))
+          app.contextMenu.addItem("closeRight", "Close to the Right", proc() =
+            app.closeTabsRightOf(paneId, tabId))
+          app.contextMenu.addItem("closeSaved", "Close Saved", proc() =
+            app.closeSavedTabsInPane(paneId, tabId))
+          app.contextMenu.addItem("closeAll", "Close All", proc() =
+            app.closeAllTabsInPane(paneId, tabId))
+          app.contextMenu.addSeparator()
+          if pinned:
+            app.contextMenu.addItem("unpin", "Unpin Tab", proc() =
+              discard app.setTabPinnedById(tabId, false))
+          else:
+            app.contextMenu.addItem("pin", "Pin Tab", proc() =
+              discard app.setTabPinnedById(tabId, true))
+          app.contextMenu.addSeparator()
+          app.contextMenu.addItem("moveLeft", "Move Tab Left", proc() =
+            let b = app.ensurePaneTabBar(paneId)
+            if b.moveTabLeft(tabId):
+              app.syncPaneOrderFromTabBar(paneId))
+          app.contextMenu.addItem("moveRight", "Move Tab Right", proc() =
+            let b = app.ensurePaneTabBar(paneId)
+            if b.moveTabRight(tabId):
+              app.syncPaneOrderFromTabBar(paneId))
+          app.contextMenu.showAt(e.x, e.y, app.width, app.height)
+          return true
     let inExplorer = app.sidebarVisible and not app.showSearchPanel and not app.showGitPanel and not app.showDebugPanel and
                      e.x < editorBounds.x and e.y >= TopBarHeight and e.y < app.height - StatusHeight - termH
     if inExplorer:

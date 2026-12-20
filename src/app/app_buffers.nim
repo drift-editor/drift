@@ -254,7 +254,9 @@ proc openBuffer(app: App, path: string): int =
       return -1
     var ed = createSynEdit(app.font, app.editorTheme())
     result = app.addAppBuffer(Buffer(
-      documentId: -1, ed: ed, path: path, isImage: true, image: img,
+      documentId: -1, ed: ed, path: path,
+      isPinned: path in app.config.pinnedTabs,
+      isImage: true, image: img,
       imageWidth: img.width, imageHeight: img.height))
     app.switchBuffer(result)
     app.buffers[result].lastSaveTick = getTicks()
@@ -269,7 +271,8 @@ proc openBuffer(app: App, path: string): int =
       ed.loadFromFile(path)
     except CatchableError as err:
       discard app.notificationManager.error("Failed to load " & path.extractFilename & ": " & err.msg)
-  result = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: path))
+  result = app.addAppBuffer(Buffer(documentId: -1, ed: ed, path: path,
+    isPinned: path in app.config.pinnedTabs))
   if path.len > 0:
     app.lastDiffLines[result] = getDiffLines(path)
   app.switchBuffer(result)

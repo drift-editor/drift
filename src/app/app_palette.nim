@@ -36,6 +36,24 @@ template registerPaletteCommands*(app: untyped): untyped =
     proc() =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.closeBuffer(app.currentBuffer))
+  app.commandPalette.registerCommand("file.closeOthers", "Close Other Tabs", "Close all unpinned tabs except the active one", ccFile, "",
+    proc() = app.closeOtherTabs())
+  app.commandPalette.registerCommand("file.closeToRight", "Close Tabs to the Right", "Close unpinned tabs to the right of the active tab", ccFile, "",
+    proc() = app.closeTabsToRight())
+  app.commandPalette.registerCommand("file.closeSaved", "Close Saved Tabs", "Close tabs without unsaved changes", ccFile, "",
+    proc() = app.closeSavedTabs())
+  app.commandPalette.registerCommand("file.closeAll", "Close All Tabs", "Close all unpinned tabs", ccFile, "",
+    proc() = app.closeAllTabs())
+  app.commandPalette.registerCommand("tabs.pin", "Pin Tab", "Pin the active tab ahead of unpinned tabs", ccFile, "",
+    proc() = discard app.pinActiveTab())
+  app.commandPalette.registerCommand("tabs.unpin", "Unpin Tab", "Unpin the active tab", ccFile, "",
+    proc() = discard app.unpinActiveTab())
+  app.commandPalette.registerCommand("tabs.togglePin", "Toggle Pinned Tab", "Pin or unpin the active tab", ccFile, "",
+    proc() = discard app.toggleActiveTabPinned())
+  app.commandPalette.registerCommand("tabs.moveLeft", "Move Tab Left", "Move the active tab one position left", ccFile, "Ctrl+Shift+PageUp",
+    proc() = discard app.moveActiveTabLeft())
+  app.commandPalette.registerCommand("tabs.moveRight", "Move Tab Right", "Move the active tab one position right", ccFile, "Ctrl+Shift+PageDown",
+    proc() = discard app.moveActiveTabRight())
   app.commandPalette.registerCommand("view.toggleSidebar", "Toggle Sidebar", "Show or hide the sidebar", ccView, "Ctrl+B",
     proc() = app.sidebarVisible = not app.sidebarVisible)
   app.commandPalette.registerCommand("view.toggleTerminal", "Toggle Terminal", "Show or hide the terminal", ccView, "Ctrl+T",

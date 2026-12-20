@@ -35,6 +35,7 @@ type
     syncedCacheId: int
     ed: SynEdit
     path: string
+    isPinned: bool
     isImage: bool
     image: ImageData
     imageWidth: int
@@ -1319,6 +1320,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       # Draw tab buttons: "Problems", "Terminal", "Debug"
       let tabW = 90
       let accentC = currentTheme.getColor(tcAccent)
+      let fm = app.font.getFontMetrics()
+      let textY = tabStripBounds.y + (tabStripBounds.h - fm.lineHeight) div 2
       let tabLabels = ["Problems", "Terminal", "Debug"]
       for ti, lbl in tabLabels:
         let tx = tabStripBounds.x + ti * tabW
@@ -1329,15 +1332,16 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         if isActive:
           fillRect(tabBounds, currentTheme.getColor(tcBackground))
           fillRect(rect(tx, tabStripBounds.y + tabStripBounds.h - 2, tabW, 2), accentC)
-        discard drawText(app.font, tx + 8, tabStripBounds.y + 4, lbl,
+        discard drawText(app.font, tx + 8, textY, lbl,
                          currentTheme.getColor(tcText), color(0, 0, 0, 0))
 
       # Close button and drag handle on the right
-      discard drawText(app.font, tabStripBounds.x + tabStripBounds.w - 20, tabStripBounds.y + 4,
+      discard drawText(app.font, tabStripBounds.x + tabStripBounds.w - 20, textY,
                        "×", currentTheme.getColor(tcTextSecondary), color(0, 0, 0, 0))
       let handleX = tabStripBounds.x + tabStripBounds.w - 50
+      let handleY = textY + (fm.lineHeight - 4) div 2
       for i in 0..2:
-        fillRect(rect(handleX + i * 6, tabStripBounds.y + 8, 4, 4),
+        fillRect(rect(handleX + i * 6, handleY, 4, 4),
                  currentTheme.getColor(tcTextSecondary))
 
       # Content area

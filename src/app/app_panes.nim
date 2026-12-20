@@ -1,3 +1,5 @@
+proc paneTabsBounds(app: App; layout: EditorLayout; paneId: int): coords.Rect
+
 proc bufferIndexById(app: App; bufferId: int): int =
   for i, b in app.buffers:
     if b.id == bufferId:
@@ -31,6 +33,25 @@ proc ensurePaneTabBar(app: App; paneId: int): TabBar =
     app.paneTabBars[paneId] = bar
   app.paneTabBars[paneId]
 
+proc syncPaneOrderFromTabBar*(app: App; paneId: int) =
+  ## Mirror the tab bar order (pinned first, user reorders) into pane state.
+  let node = app.editorTree.findPaneNode(paneId)
+  if node == nil or node.kind != epnLeaf:
+    return
+  let bar = app.ensurePaneTabBar(paneId)
+  var ordered: seq[int] = @[]
+  for tab in bar.tabs:
+    try:
+      let bid = parseInt(tab.id)
+      if bid in node.pane.bufferIds and bid notin ordered:
+        ordered.add bid
+    except ValueError:
+      discard
+  for bid in node.pane.bufferIds:
+    if bid notin ordered:
+      ordered.add bid
+  node.pane.bufferIds = ordered
+
 proc rebuildPaneTabs(app: App; paneId: int) =
   let node = app.editorTree.findPaneNode(paneId)
   if node == nil or node.kind != epnLeaf:
@@ -48,13 +69,103 @@ proc rebuildPaneTabs(app: App; paneId: int) =
     if idx >= 0:
       let b = app.buffers[idx]
       let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
-      discard bar.addTab($bufferId, name)
-      bar.updateTabModified($bufferId, b.ed.changed)
+      let tab = newTab($bufferId, name)
+      tab.isPinned = b.isPinned
+      tab.isModified = b.ed.changed
+      bar.addTab(tab)
   if node.pane.activeBufferId >= 0:
     discard bar.setActiveTab($node.pane.activeBufferId)
   bar.onTabChange = onChange
   bar.onTabClose = onClose
   bar.onTabMiddleClose = onMiddleClose
+  app.syncPaneOrderFromTabBar(paneId)
+
+proc persistPinnedTabs(app: App) =
+  saveAppConfig(app)
+
+proc setBufferPinned*(app: App; bufferId: int; pinned: bool;
+                      persist = true): bool =
+  ## Pin/unpin a buffer (and other split views of the same file) in every
+  ## pane that shows it, and persist file-backed pin state so it survives
+  ## workspace sessions.
+  let idx = app.bufferIndexById(bufferId)
+  if idx < 0:
+    return false
+  let path = app.buffers[idx].path
+  let documentId = app.buffers[idx].documentId
+  var affectedIds: seq[int] = @[]
+  for i, b in app.buffers:
+    if i == idx or (if path.len > 0: b.path == path else: b.documentId == documentId):
+      if b.id notin affectedIds:
+        affectedIds.add b.id
+  var changed = false
+  for bid in affectedIds:
+    let i = app.bufferIndexById(bid)
+    if i >= 0 and app.buffers[i].isPinned != pinned:
+      app.buffers[i].isPinned = pinned
+      changed = true
+  var configChanged = false
+  if path.len > 0:
+    if pinned:
+      if path notin app.config.pinnedTabs:
+        app.config.pinnedTabs.add(path)
+        configChanged = true
+    else:
+      let before = app.config.pinnedTabs.len
+      app.config.pinnedTabs.keepItIf(it != path)
+      configChanged = app.config.pinnedTabs.len != before
+  if not changed and not configChanged:
+    return true
+  for bid in affectedIds:
+    let tabId = $bid
+    for paneId in app.editorTree.paneIds():
+      let bar = app.ensurePaneTabBar(paneId)
+      if bar.tabIndex(tabId) >= 0:
+        discard bar.setTabPinned(tabId, pinned)
+        app.syncPaneOrderFromTabBar(paneId)
+  if configChanged and persist:
+    app.persistPinnedTabs()
+  true
+
+proc setTabPinnedById*(app: App; tabId: string; pinned: bool;
+                       persist = true): bool =
+  try:
+    app.setBufferPinned(parseInt(tabId), pinned, persist)
+  except ValueError:
+    false
+
+proc toggleTabPinnedById*(app: App; tabId: string): bool =
+  try:
+    let bid = parseInt(tabId)
+    let idx = app.bufferIndexById(bid)
+    if idx < 0:
+      return false
+    app.setBufferPinned(bid, not app.buffers[idx].isPinned)
+  except ValueError:
+    false
+
+proc activeTabId*(app: App): string =
+  if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+    return $app.buffers[app.currentBuffer].id
+  if app.activePaneId in app.paneTabBars:
+    app.paneTabBars[app.activePaneId].activeTabId
+  else:
+    ""
+
+proc pinActiveTab*(app: App): bool =
+  let tabId = app.activeTabId()
+  if tabId.len == 0: return false
+  app.setTabPinnedById(tabId, true)
+
+proc unpinActiveTab*(app: App): bool =
+  let tabId = app.activeTabId()
+  if tabId.len == 0: return false
+  app.setTabPinnedById(tabId, false)
+
+proc toggleActiveTabPinned*(app: App): bool =
+  let tabId = app.activeTabId()
+  if tabId.len == 0: return false
+  app.toggleTabPinnedById(tabId)
 
 proc updateBufferTab(app: App; idx: int) =
   if idx < 0 or idx >= app.buffers.len:
@@ -292,6 +403,264 @@ proc moveActiveTabToNextPane(app: App) =
   app.rebuildPaneTabs(targetId)
   app.focusPane(targetId)
   app.focus = afEditor
+
+proc closeBufferTargets(app: App; targetIds: seq[int]) =
+  for bid in targetIds:
+    let idx = app.bufferIndexById(bid)
+    if idx >= 0:
+      app.closeBuffer(idx)
+
+proc requestCloseBufferIds*(app: App; targetIds: seq[int]) =
+  ## Close a set of buffers, confirming first when any has unsaved changes.
+  var ids: seq[int] = @[]
+  for bid in targetIds:
+    if bid notin ids and app.bufferIndexById(bid) >= 0:
+      ids.add bid
+  if ids.len == 0:
+    return
+  var dirtyIds: seq[int] = @[]
+  var dirtyNames: seq[string] = @[]
+  for bid in ids:
+    let idx = app.bufferIndexById(bid)
+    if idx < 0:
+      continue
+    let b = app.buffers[idx]
+    if not b.isImage and b.diffPath.len == 0 and b.ed.changed:
+      dirtyIds.add bid
+      dirtyNames.add(if b.path.len > 0: b.path.extractFilename else: "untitled")
+  if dirtyIds.len == 0:
+    app.closeBufferTargets(ids)
+    return
+  let label = if dirtyIds.len == 1: "1 tab has unsaved changes: "
+              else: $dirtyIds.len & " tabs have unsaved changes: "
+  let message = label & dirtyNames.join(", ") & ". Save before closing?"
+  if app.dialogManager == nil:
+    app.dialogManager = newDialogManager()
+  let dlg = newSaveDialog(message, app.uiFont, proc(res: DialogResult) =
+    if res == drCancel or res == drNone:
+      return
+    var toClose = ids
+    if res == drSave:
+      var failed: seq[int] = @[]
+      for bid in dirtyIds:
+        let idx = app.bufferIndexById(bid)
+        if idx < 0:
+          continue
+        let b = app.buffers[idx]
+        if b.path.len == 0 or b.isImage or b.diffPath.len > 0:
+          failed.add bid
+        elif not app.saveBuffer(idx, silent = true):
+          failed.add bid
+      if failed.len > 0:
+        toClose = toClose.filterIt(it notin failed)
+        if app.notificationManager != nil:
+          discard app.notificationManager.warning(
+            $failed.len & " tab(s) could not be saved and were kept open")
+    app.closeBufferTargets(toClose)
+  )
+  dlg.centerOnScreen(app.width, app.height)
+  app.dialogManager.show(dlg)
+
+proc closeBulkInPane(app: App; paneId: int; anchorTabId: string;
+                     mode: BulkCloseMode) =
+  let bar = app.ensurePaneTabBar(paneId)
+  let anchor = if anchorTabId.len > 0: anchorTabId else: bar.activeTabId
+  let tabIds = bar.bulkCloseTargets(anchor, mode)
+  var bufferIds: seq[int] = @[]
+  for id in tabIds:
+    try:
+      bufferIds.add parseInt(id)
+    except ValueError:
+      discard
+  app.requestCloseBufferIds(bufferIds)
+
+proc closeOtherTabsInPane*(app: App; paneId: int; anchorTabId: string) =
+  app.closeBulkInPane(paneId, anchorTabId, bcmOthers)
+
+proc closeTabsRightOf*(app: App; paneId: int; anchorTabId: string) =
+  app.closeBulkInPane(paneId, anchorTabId, bcmRight)
+
+proc closeSavedTabsInPane*(app: App; paneId: int; anchorTabId = "") =
+  app.closeBulkInPane(paneId, anchorTabId, bcmSaved)
+
+proc closeAllTabsInPane*(app: App; paneId: int; anchorTabId = "") =
+  app.closeBulkInPane(paneId, anchorTabId, bcmAll)
+
+proc closeOtherTabs*(app: App) =
+  app.closeOtherTabsInPane(app.activePaneId, app.activeTabId())
+
+proc closeTabsToRight*(app: App) =
+  app.closeTabsRightOf(app.activePaneId, app.activeTabId())
+
+proc closeSavedTabs*(app: App) =
+  app.closeSavedTabsInPane(app.activePaneId, app.activeTabId())
+
+proc closeAllTabs*(app: App) =
+  app.closeAllTabsInPane(app.activePaneId, app.activeTabId())
+
+proc moveActiveTabLeft*(app: App): bool =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return false
+  let bufferId = app.buffers[app.currentBuffer].id
+  let paneId = app.paneIdForBuffer(bufferId)
+  if paneId < 0:
+    return false
+  let bar = app.ensurePaneTabBar(paneId)
+  result = bar.moveTabLeft($bufferId)
+  if result:
+    app.syncPaneOrderFromTabBar(paneId)
+
+proc moveActiveTabRight*(app: App): bool =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return false
+  let bufferId = app.buffers[app.currentBuffer].id
+  let paneId = app.paneIdForBuffer(bufferId)
+  if paneId < 0:
+    return false
+  let bar = app.ensurePaneTabBar(paneId)
+  result = bar.moveTabRight($bufferId)
+  if result:
+    app.syncPaneOrderFromTabBar(paneId)
+
+proc activateTabAtOffset(app: App; delta: int) =
+  let bar = app.ensurePaneTabBar(app.activePaneId)
+  if bar.tabs.len == 0:
+    return
+  var idx = -1
+  let active = app.activeTabId()
+  for i, tab in bar.tabs:
+    if tab.id == active or tab.isActive:
+      idx = i
+      break
+  if idx < 0:
+    idx = 0
+  let target = bar.tabs[(idx + delta + bar.tabs.len) mod bar.tabs.len]
+  try:
+    let bufferIdx = app.bufferIndexById(parseInt(target.id))
+    if bufferIdx >= 0:
+      app.switchBuffer(bufferIdx)
+  except ValueError:
+    discard
+
+proc activateNextTab*(app: App) =
+  app.activateTabAtOffset(1)
+
+proc activatePreviousTab*(app: App) =
+  app.activateTabAtOffset(-1)
+
+proc moveBufferToPaneAt*(app: App; bufferId, sourcePaneId, targetPaneId,
+                         targetIndex: int): bool =
+  ## Move a buffer tab into another pane at the requested insertion slot.
+  if sourcePaneId == targetPaneId:
+    return false
+  let source = app.editorTree.findPaneNode(sourcePaneId)
+  let target = app.editorTree.findPaneNode(targetPaneId)
+  if source == nil or target == nil or source.kind != epnLeaf or target.kind != epnLeaf:
+    return false
+  let bufferIdx = app.bufferIndexById(bufferId)
+  if bufferIdx < 0:
+    return false
+  if bufferId notin source.pane.bufferIds:
+    return false
+  let targetBar = app.ensurePaneTabBar(targetPaneId)
+  var targetOrder: seq[int] = @[]
+  for tab in targetBar.tabs:
+    try:
+      let bid = parseInt(tab.id)
+      if bid notin targetOrder:
+        targetOrder.add bid
+    except ValueError:
+      discard
+  if targetOrder.len == 0:
+    for bid in target.pane.bufferIds:
+      if bid notin targetOrder:
+        targetOrder.add bid
+  let insertAt = clamp(targetIndex, 0, targetOrder.len)
+  targetOrder.insert(bufferId, insertAt)
+  # Preserve the pinned-before-unpinned invariant in the destination pane.
+  var ordered: seq[int] = @[]
+  for bid in targetOrder:
+    let idx = app.bufferIndexById(bid)
+    if idx >= 0 and app.buffers[idx].isPinned:
+      ordered.add bid
+  for bid in targetOrder:
+    let idx = app.bufferIndexById(bid)
+    if idx >= 0 and not app.buffers[idx].isPinned:
+      ordered.add bid
+  target.pane.bufferIds = ordered
+  discard source.pane.removeBuffer(bufferId)
+  target.pane.activeBufferId = bufferId
+  var sourceRemoved = false
+  if source.pane.bufferIds.len == 0 and app.editorTree.paneIds().len > 1:
+    var newTree = app.editorTree
+    discard newTree.removePane(sourcePaneId)
+    app.editorTree = newTree
+    app.paneTabBars.del(sourcePaneId)
+    sourceRemoved = true
+  if not sourceRemoved:
+    app.rebuildPaneTabs(sourcePaneId)
+  app.rebuildPaneTabs(targetPaneId)
+  app.focusPane(targetPaneId)
+  true
+
+proc tabDropTargetAt*(app: App; editorLayout: EditorLayout; x, y: int;
+                      sourcePaneId: int): tuple[paneId, dropIndex: int] =
+  ## Resolve which pane tab bar (or other pane body) a dragged tab is over.
+  result = (-1, -1)
+  for entry in editorLayout.panes:
+    let tabsBounds = app.paneTabsBounds(editorLayout, entry.paneId)
+    if tabsBounds.contains(point(x, y)):
+      let bar = app.ensurePaneTabBar(entry.paneId)
+      if bar.tabsDirty:
+        bar.updateLayout(app.uiFont)
+      return (entry.paneId, bar.insertionIndexAt(x))
+  for entry in editorLayout.panes:
+    if entry.paneId == sourcePaneId:
+      continue
+    let b = entry.bounds
+    if rect(b.x, b.y, b.w, b.h).contains(point(x, y)):
+      let bar = app.ensurePaneTabBar(entry.paneId)
+      if bar.tabsDirty:
+        bar.updateLayout(app.uiFont)
+      return (entry.paneId, bar.tabs.len)
+
+proc clearTabDragVisuals(app: App) =
+  for _, bar in app.paneTabBars:
+    if bar.draggingTabId.len > 0 or bar.dropIndex >= 0:
+      bar.draggingTabId = ""
+      bar.dropIndex = -1
+      bar.tabsDirty = true
+
+proc cancelTabDrag*(app: App) =
+  app.clearTabDragVisuals()
+
+proc finishTabDrag*(app: App; sourcePaneId: int; tabId: string;
+                    targetPaneId, dropIndex: int): bool =
+  app.clearTabDragVisuals()
+  if tabId.len == 0 or targetPaneId < 0 or dropIndex < 0:
+    return false
+  if sourcePaneId == targetPaneId:
+    let source = app.editorTree.findPaneNode(sourcePaneId)
+    if source == nil or source.kind != epnLeaf:
+      return false
+    var found = false
+    for bid in source.pane.bufferIds:
+      if $bid == tabId:
+        found = true
+        break
+    if not found:
+      return false
+    let bar = app.ensurePaneTabBar(sourcePaneId)
+    result = bar.moveTabTo(tabId, dropIndex)
+    if result:
+      app.syncPaneOrderFromTabBar(sourcePaneId)
+    return result
+  var bufferId = -1
+  try:
+    bufferId = parseInt(tabId)
+  except ValueError:
+    return false
+  app.moveBufferToPaneAt(bufferId, sourcePaneId, targetPaneId, dropIndex)
 
 proc closeActivePane(app: App) =
   if app.editorTree == nil or app.editorTree.kind == epnLeaf:

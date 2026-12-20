@@ -37,6 +37,20 @@ template initCommands*(app: untyped): untyped =
       elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.closeBuffer(app.currentBuffer)
 
+    app.commands.register("file.closeOthers") do (): app.closeOtherTabs()
+    app.commands.register("file.closeToRight") do (): app.closeTabsToRight()
+    app.commands.register("file.closeSaved") do (): app.closeSavedTabs()
+    app.commands.register("file.closeAll") do (): app.closeAllTabs()
+
+    # Tabs
+    app.commands.register("tabs.pin") do (): discard app.pinActiveTab()
+    app.commands.register("tabs.unpin") do (): discard app.unpinActiveTab()
+    app.commands.register("tabs.togglePin") do (): discard app.toggleActiveTabPinned()
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyPageUp, "tabs.moveLeft")
+    app.commands.register("tabs.moveLeft") do (): discard app.moveActiveTabLeft()
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyPageDown, "tabs.moveRight")
+    app.commands.register("tabs.moveRight") do (): discard app.moveActiveTabRight()
+
     # Edit
     app.commands.bindKey({CtrlPressed}, KeyZ, "edit.undo")
     app.commands.register("edit.undo") do ():

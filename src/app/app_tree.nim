@@ -50,10 +50,19 @@ template buildEditorRoot*(app, layout): Node =
     tabNode.hitKind = hkTab
     tabNode.onMouseDown = proc(n: Node, e: Event): bool =
       if app.activatePaneAt(editorLayout, e.x, e.y):
-        let bar = app.ensurePaneTabBar(app.activePaneId)
+        let activePane = app.activePaneId
+        let bar = app.ensurePaneTabBar(activePane)
+        if bar.tabsDirty:
+          bar.updateLayout(app.uiFont)
+        let tabHit = bar.hitTest(point(e.x, e.y))
         result = bar.handleMouse(point(e.x, e.y), true, e.button)
         if result:
           app.focus = afTabs
+          if e.button == LeftButton and tabHit.kind == thTab:
+            discard app.interaction.beginInteraction(
+              ikTabDrag, "tabBar-" & $activePane, e.button,
+              point(e.x, e.y), curDefault, paneId = activePane,
+              tabId = tabHit.tabId)
         else:
           app.focus = afEditor
     tabNode.onMouseMove = proc(n: Node, e: Event): bool =
