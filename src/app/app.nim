@@ -349,7 +349,7 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
     if app.aiThread == nil:
-      app.aiThread = newAIThread(app.config)
+      app.aiThread = newAIThread(app.config, aiWorkspaceRoot(app))
     app.aiThread.sendMessage(promptText)
     app.aiPanel.isStreaming = true
 

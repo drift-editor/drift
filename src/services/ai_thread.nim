@@ -471,6 +471,59 @@ template drainReader(chan: SPSChannel[string], buf: var string, body: untyped) =
         except CatchableError as e:
           stderr.writeLine("[ai-thread] parse error: " & e.msg & " | line: " & line[0..min(80, line.len-1)])
 
+proc isTransientAcpError*(msg: string): bool =
+  ## Errors ACP agents (notably OpenCode) return while their background
+  ## service is still starting or briefly unavailable.
+  let m = msg.toLowerAscii()
+  "service failure" in m or "service unavailable" in m or
+  "internal service failure" in m or "temporarily unavailable" in m or
+  "connection refused" in m or "econnrefused" in m or "timeout" in m
+
+proc createAcpSession(p: Process; readerChan: SPSChannel[string];
+                      lineBuffer: var string; nextId: var int;
+                      workspaceRoot: string; maxAttempts = 4):
+                     tuple[sessionId, error: string] =
+  ## Request a new ACP session, retrying transient service failures with
+  ## backoff. Returns either a sessionId or the last error message.
+  var attempts = 0
+  while attempts < maxAttempts:
+    inc attempts
+    let reqId = nextId
+    nextId = sendJsonRpc(p, nextId, "session/new",
+      %*{"cwd": workspaceRoot, "mcpServers": []})
+    var done = false
+    var retry = false
+    while not done and not retry:
+      drainReader(readerChan, lineBuffer):
+        if j.hasKey("id") and j["id"].kind == JInt and
+           j["id"].getInt() == reqId:
+          if j.hasKey("result") and j["result"].hasKey("sessionId"):
+            result.sessionId = j["result"]["sessionId"].getStr()
+            done = true
+          elif j.hasKey("error"):
+            let errMsg = j["error"]["message"].getStr()
+            if isTransientAcpError(errMsg) and attempts < maxAttempts:
+              stderr.writeLine("[ai-thread] session/new attempt " & $attempts &
+                " failed (" & errMsg & "); retrying")
+              retry = true
+            else:
+              result.error = errMsg
+              return
+      if done:
+        break
+      if retry:
+        break
+      if peekExitCode(p) != -1:
+        result.error = "agent process exited during session creation"
+        return
+      sleep(1)
+    if done:
+      return
+    if retry:
+      sleep(250 * attempts)
+  if result.error.len == 0:
+    result.error = "ACP session creation failed after " & $attempts & " attempts"
+
 proc drainStaleChunks(readerChan: SPSChannel[string]) =
   var staleData: string
   while channel_spsc.tryReceive(readerChan, staleData):
@@ -483,6 +536,19 @@ proc cancelCurrentTurn(p: Process, sessionId: string, pendingTurnId: var int,
   cancelled = true
   pendingTurnId = -1
   drainStaleChunks(readerChan)
+
+proc acpContentText(node: JsonNode): string =
+  ## ACP content can be a plain string or a ContentBlock object
+  ## ({"type":"text","text":"..."}); support both shapes.
+  if node.kind == JString:
+    return node.getStr()
+  if node.kind == JObject:
+    for key in ["text", "content", "message"]:
+      if node.hasKey(key) and node[key].kind == JString:
+        return node[key].getStr()
+  if node.kind == JArray:
+    for item in node:
+      result.add acpContentText(item)
 
 proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
                      sessionId: var string, sessionDone: var bool,
@@ -510,19 +576,13 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
       let updateType = update["sessionUpdate"].getStr()
       case updateType
       of "agent_message_chunk":
-        if not cancelled:
-          t.sendResponse(AIMessage(kind: amkResponseChunk, text: update["content"].getStr()))
+        if not cancelled and update.hasKey("content"):
+          let text = acpContentText(update["content"])
+          if text.len > 0:
+            t.sendResponse(AIMessage(kind: amkResponseChunk, text: text))
       of "agent_thought_chunk":
-        if not cancelled:
-          var text = ""
-          let contentNode = update["content"]
-          if contentNode.kind == JString:
-            text = contentNode.getStr()
-          elif contentNode.kind == JObject:
-            for key in ["text", "thought", "reasoning", "content", "message"]:
-              if contentNode.hasKey(key) and contentNode[key].kind == JString:
-                text = contentNode[key].getStr()
-                break
+        if not cancelled and update.hasKey("content"):
+          let text = acpContentText(update["content"])
           if text.len > 0:
             t.sendResponse(AIMessage(kind: amkThinking, text: text))
       of "tool_call_start":
@@ -536,7 +596,23 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
 #  Main thread procedure
 # ---------------------------------------------------------------------------
 
-proc buildAICommand(config: AppConfig): tuple[cmd: string, args: seq[string], error: string] =
+proc findOpencodeBinary(): string =
+  ## Prefer the installed OpenCode CLI. It is newer and more reliable than the
+  ## legacy npm `opencode-ai` shim, which can fail session/new with an
+  ## "OpenCode service failure". Also check the standard install location when
+  ## a GUI app starts without the user's shell PATH.
+  let envBin = getEnv("OPENCODE_BIN").strip()
+  if envBin.len > 0 and fileExists(envBin):
+    return envBin
+  let onPath = findExe("opencode")
+  if onPath.len > 0:
+    return onPath
+  let homeBin = getHomeDir() / ".opencode" / "bin" / ("opencode" & ExeExt)
+  if fileExists(homeBin):
+    return homeBin
+  ""
+
+proc buildAICommand*(config: AppConfig): tuple[cmd: string, args: seq[string], error: string] =
   ## Build the ACP-compatible command for the configured AI provider.
   ## Falls back to config.aiCommand for unknown providers or custom setups.
   let provider = config.aiAgent.toLowerAscii()
@@ -552,9 +628,14 @@ proc buildAICommand(config: AppConfig): tuple[cmd: string, args: seq[string], er
     result.cmd = "claude-code-acp"
     result.args = @[]
   of "opencode":
-    # Requires the opencode-ai ACP adapter (e.g. npx -y opencode-ai acp)
-    result.cmd = "npx"
-    result.args = @["-y", "opencode-ai", "acp"]
+    let localBin = findOpencodeBinary()
+    if localBin.len > 0:
+      result.cmd = localBin
+      result.args = @["acp"]
+    else:
+      # Fallback for machines without the OpenCode CLI installed.
+      result.cmd = "npx"
+      result.args = @["-y", "opencode-ai", "acp"]
   of "gemini":
     # Requires the Gemini CLI with ACP support (e.g. gemini --acp)
     result.cmd = "gemini"
@@ -1355,22 +1436,12 @@ proc aiThreadProc(t: AIThread) {.thread.} =
     sleep(1)
 
   # --- Create session ---
-  proc createSession() =
-    nextId = sendJsonRpc(p, nextId, "session/new", %*{"cwd": t.workspaceRoot, "mcpServers": []})
-
-  createSession()
-
-  while not sessionDone:
-    drainReader(readerChan, lineBuffer):
-      if j.hasKey("result") and j.hasKey("id") and j["result"].hasKey("sessionId"):
-        sessionId = j["result"]["sessionId"].getStr()
-        sessionDone = true
-      elif j.hasKey("error") and j.hasKey("id"):
-        bail("ACP session/new failed: " & j["error"]["message"].getStr())
-    if checkDead():
-      bail(cmd & " exited during session creation")
-    sleep(1)
-
+  let initialSession = createAcpSession(p, readerChan, lineBuffer, nextId,
+                                        t.workspaceRoot)
+  if initialSession.error.len > 0:
+    bail("ACP session/new failed: " & initialSession.error)
+  sessionId = initialSession.sessionId
+  sessionDone = true
   if sessionId.len == 0:
     bail("ACP session creation returned no sessionId")
 
@@ -1390,12 +1461,13 @@ proc aiThreadProc(t: AIThread) {.thread.} =
         })
         pendingTurnId = reqId
         cancelled = false
-      of amkNewSession:
-        sessionDone = false
-        createSession()
-      of amkClearSession:
-        sessionDone = false
-        createSession()
+      of amkNewSession, amkClearSession:
+        let fresh = createAcpSession(p, readerChan, lineBuffer, nextId,
+                                     t.workspaceRoot)
+        if fresh.error.len > 0:
+          bail("ACP session/new failed: " & fresh.error)
+        sessionId = fresh.sessionId
+        sessionDone = true
       of amkCancel:
         cancelCurrentTurn(p, sessionId, pendingTurnId, cancelled, readerChan)
       of amkShutdown:
@@ -1419,11 +1491,16 @@ proc aiThreadProc(t: AIThread) {.thread.} =
 #  Public API
 # ---------------------------------------------------------------------------
 
-proc newAIThread*(config: AppConfig = defaultConfig()): AIThread =
+proc newAIThread*(config: AppConfig = defaultConfig();
+                  workspaceRoot = ""): AIThread =
+  let root = if workspaceRoot.len > 0:
+    absolutePath(workspaceRoot)
+  else:
+    absolutePath(getCurrentDir())
   result = AIThread(
     reqChan: newSPSChannel[AIMessage](64),
     respChan: newSPSChannel[AIMessage](512),
-    workspaceRoot: absolutePath(getCurrentDir()),
+    workspaceRoot: root,
     config: config
   )
   result.isReady.store(false, moRelaxed)

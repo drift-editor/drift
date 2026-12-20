@@ -29,10 +29,38 @@ assertEq(isPathInsideWorkspace("../outside", root), false, "relative outside")
 # Trailing slashes
 assertEq(isPathInsideWorkspace(fileInside, root & "/"), true, "root with trailing slash")
 
+# --- transient ACP error detection ---
+assertEq(isTransientAcpError("Internal error: OpenCode service failure"), true,
+         "OpenCode service failure is retryable")
+assertEq(isTransientAcpError("Internal service failure"), true,
+         "internal service failure is retryable")
+assertEq(isTransientAcpError("connection refused"), true,
+         "connection refused is retryable")
+assertEq(isTransientAcpError("session not found"), false,
+         "session not found is not retryable")
+assertEq(isTransientAcpError("invalid params"), false,
+         "invalid params is not retryable")
+
 # --- buildAICommand ---
-# We cannot call the private buildAICommand directly, but we can verify newAIThread
-# accepts a config and the unsupported-provider path produces an error response.
 var cfg = defaultConfig()
+cfg.aiAgent = "opencode"
+let opencodeCmd = buildAICommand(cfg)
+assertEq(opencodeCmd.error, "", "opencode command has no error")
+if opencodeCmd.cmd == "npx":
+  assertEq(opencodeCmd.args, @["-y", "opencode-ai", "acp"],
+           "opencode npx fallback args")
+else:
+  assertEq(opencodeCmd.args, @["acp"], "installed opencode uses acp arg")
+
+cfg.aiAgent = "unsupported_provider"
+cfg.aiModel = "gpt-4"
+var wsThread = newAIThread(cfg, root)
+assertEq(wsThread.workspaceRoot, absolutePath(root),
+         "newAIThread carries explicit workspace root")
+wsThread.shutdown()
+
+# --- newAIThread unsupported-provider path produces an error response ---
+cfg.aiAgent = "unsupported_provider"
 cfg.aiAgent = "unsupported_provider"
 cfg.aiModel = "gpt-4"
 var thread = newAIThread(cfg)

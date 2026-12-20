@@ -34,6 +34,14 @@ proc aiPlaceholder*(agentId: string): string =
   else:
     "Ask " & agentLabel(agentId) & "..."
 
+proc aiWorkspaceRoot(app: App): string =
+  ## Workspace root ACP agents should open their session in. Falls back to the
+  ## process working directory when no folder is open yet.
+  if app.fileExplorer != nil and app.fileExplorer.rootPath.len > 0:
+    app.fileExplorer.rootPath
+  else:
+    getCurrentDir()
+
 proc aiSubtitle(config: cfg.AppConfig): string =
   let agent = agentLabel(config.aiAgent)
   if config.aiAgent.toLowerAscii() == "builtin":
@@ -66,7 +74,7 @@ proc restartAiThreadIfRunning(app: App) =
     app.aiThread = nil
     app.aiPanel.clearChat()
     try:
-      app.aiThread = newAIThread(app.config)
+      app.aiThread = newAIThread(app.config, aiWorkspaceRoot(app))
     except CatchableError as e:
       stderr.writeLine("[app] Failed to restart AI thread: " & e.msg)
       discard app.notificationManager.error("Failed to restart AI: " & e.msg)
@@ -113,7 +121,7 @@ proc applyAgent(app: App, agentId: string) =
   app.refreshThinkingControls()
   app.ensureBuiltinApiKey(proc() =
     try:
-      app.aiThread = newAIThread(app.config)
+      app.aiThread = newAIThread(app.config, aiWorkspaceRoot(app))
     except CatchableError as e:
       stderr.writeLine("[app] Failed to start AI thread: " & e.msg)
       discard app.notificationManager.error("Failed to start AI: " & e.msg)

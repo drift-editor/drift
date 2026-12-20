@@ -43,7 +43,7 @@ proc reviewChanges*(app: App) =
 
   app.aiPanelVisible = true
   if app.aiThread == nil:
-    app.aiThread = newAIThread(app.config)
+    app.aiThread = newAIThread(app.config, aiWorkspaceRoot(app))
   app.aiThread.sendMessage(prompt)
   app.aiPanel.isStreaming = true
   if app.tooltip.visible: app.tooltip.hideTooltip()
