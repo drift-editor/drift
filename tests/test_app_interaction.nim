@@ -3,6 +3,8 @@
 include ../src/app/app
 import ../src/core/config as config
 import uirelays/screen as uiscreen
+import uirelays/coords as uicoords
+from pixie import newImage, rgbx, writeFile
 
 proc check(cond: bool; msg: string) =
   if not cond:
@@ -206,5 +208,43 @@ discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
   app.editorLayoutFor(openLayout.editor))
 check(not app.showTerminal, "clicking terminal icon again hides the bottom panel")
 check(app.focus == afEditor, "closing terminal returns focus to editor")
+
+# Image previews decode without uirelays file image relays and render through
+# the raw-pixel relay (the Linux path).
+let previewPath = getTempDir() / "drift_test_app_preview.png"
+block:
+  let img = newImage(4, 2)
+  for i in 0 ..< img.data.len:
+    img.data[i] = rgbx(10, 20, 30, 255)
+  writeFile(img, previewPath)
+  var previewW, previewH: int
+  var previewFormat = uiscreen.RGBAFormat.rgbOpaque
+  var previewCalls = 0
+  drawRelays.drawRGBA =
+    proc (pixels: ptr UncheckedArray[uint32]; w, h: int;
+          dst: uicoords.Rect; format: uiscreen.RGBAFormat): bool =
+      inc previewCalls
+      previewW = w
+      previewH = h
+      previewFormat = format
+      true
+  let previewIdx = app.openBuffer(previewPath)
+  check(previewIdx >= 0 and app.buffers[previewIdx].isImage,
+        "png opens as image buffer without uirelays loadImage")
+  check(app.buffers[previewIdx].image != nil and
+        app.buffers[previewIdx].imageWidth == 4 and
+        app.buffers[previewIdx].imageHeight == 2,
+        "image buffer carries decoded pixels and dimensions")
+  let imageLayout = computeLayout(app.width, app.height, app.sidebarVisible,
+                                  app.showTerminal, app.terminalHeight,
+                                  app.sidebarWidth, app.aiPanelVisible,
+                                  app.aiPanelWidth)
+  let imageEditorLayout = app.editorLayoutFor(imageLayout.editor)
+  app.renderEditorPane(imageEditorLayout.panes[0], imageEditorLayout)
+  check(previewCalls == 1 and previewW == 4 and previewH == 2,
+        "image preview draws decoded pixels through drawRGBA")
+  check(previewFormat == uiscreen.RGBAFormat.argbPremultiplied,
+        "image preview passes premultiplied ARGB pixels")
+  if fileExists(previewPath): removeFile(previewPath)
 
 echo "All app interaction tests passed!"

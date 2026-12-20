@@ -45,6 +45,7 @@
 import uirelays/[coords, screen, input]
 import ./theme
 import ./langs/markdown
+import ../utils/image_data
 import std/strutils
 import std/tables
 export theme
@@ -191,7 +192,7 @@ type
 
   ImageCacheEntry = object
     path: string
-    img: Image
+    img: ImageData
 
   ViewSlot = object
     ## Where one panel is sitting in this buffer.
@@ -3092,9 +3093,6 @@ proc fullText*(s: SynEdit): string =
   for i in countdown(s.back.len - 1, 0): result.add s.back[i].c
 
 proc clear*(s: var SynEdit) =
-  for entry in s.imageCache:
-    if entry.img != Image(0):
-      freeImage(entry.img)
   s.imageCache.setLen 0
   inc s.cacheId
   s.front.setLen 0
@@ -3346,24 +3344,20 @@ proc tryParseHexColor(text: openArray[char]; start: int; c: var Color; consumed:
   result = true
 
 proc canDrawImages(): bool =
-  ## Whether this backend has the three image relays. They are optional and
-  ## they go together -- a backend that cannot load a picture cannot draw or
-  ## free one either -- and an optional relay nobody filled in is a nil proc,
-  ## so asking it for the picture is a segfault and not an empty answer. The
-  ## X11 driver fills in none of the three, which makes this the ordinary case
-  ## on Linux rather than a corner of one.
-  drawRelays.loadImage != nil and drawRelays.drawImage != nil and
-    drawRelays.freeImage != nil
+  ## Whether the backend can take finished RGBA pixels. The Linux drivers have
+  ## no file image relays, but drawRGBA/blitRGBA still lets the app supply
+  ## decoded pixels.
+  drawRelays.drawRGBA != nil or drawRelays.blitRGBA != nil
 
-proc getCachedImage(s: var SynEdit; path: string): Image =
-  ## `Image(0)` when there is no way to load one; the caller draws its
-  ## placeholder for exactly that. Nothing reaches the cache in that case, so
-  ## `clear` never has an image to free that it could not free.
-  if not canDrawImages(): return Image(0)
+proc getCachedImage(s: var SynEdit; path: string): ImageData =
+  ## nil when the file cannot be decoded; the caller draws its placeholder
+  ## for exactly that. Failures are cached too so they are not retried every
+  ## frame.
+  if not canDrawImages(): return nil
   for e in s.imageCache:
     if e.path == path:
       return e.img
-  let img = loadImage(path)
+  let img = loadImageData(path)
   s.imageCache.add ImageCacheEntry(path: path, img: img)
   result = img
 
@@ -3433,7 +3427,8 @@ proc renderMarkdownImageLine(
     return
 
   let img = s.getCachedImage(imgPath)
-  let (iw, ih) = imageSize(img)
+  let iw = if img != nil: img.width else: 0
+  let ih = if img != nil: img.height else: 0
   var imgW = maxW
   var imgH = min(max(lineH * 6, lineH * 2), maxH)
   if iw > 0 and ih > 0:
@@ -3449,17 +3444,9 @@ proc renderMarkdownImageLine(
       imgH = maxH
       imgW = max(1, (imgH * iw + ih div 2) div ih)
   let dst = rect(dim.x, dim.y + 1, imgW, imgH)
-  if img != Image(0):
-    # The source rectangle is in the picture's own pixels, so "all of it" is
-    # its own size -- not the size of the hole it is going into, which is a
-    # different rectangle that happens to also be a rectangle. A driver that
-    # cannot say how big a picture is gets asked the old way and answers by
-    # cropping, which is at least a picture.
-    let srcRect = if iw > 0 and ih > 0: rect(0, 0, iw, ih)
-                  else: rect(0, 0, dst.w, dst.h)
-    drawImage(img, srcRect, dst)
-  else:
-    # Backends without image relays still show a useful placeholder.
+  if not (img != nil and drawImageData(img, dst)):
+    # Backends without raw-pixel support, or an undecodable file, still show
+    # a useful placeholder.
     fillRect(dst, color(52, 56, 64))
     drawLine(dst.x, dst.y, dst.x + dst.w - 1, dst.y + dst.h - 1, color(140, 146, 172))
     drawLine(dst.x + dst.w - 1, dst.y, dst.x, dst.y + dst.h - 1, color(140, 146, 172))

@@ -3,7 +3,6 @@
 import std/[os, osproc, strutils, json, options, monotimes, times, atomics, tables, sets, sequtils]
 import uirelays
 import chronos
-from pixie import readImage
 import ../widgets/[synedit, terminal]
 import ../widgets/theme as synTheme
 import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, model_select_dialog, completion]
@@ -22,6 +21,7 @@ import ../utils/text
 import ../utils/file_watcher
 import ../utils/file_search
 import ../utils/file
+import ../utils/image_data
 import ../utils/resources
 import app_layout, hit_test, event_router, app_tree, app_commands, app_palette, commands
 import interaction
@@ -36,7 +36,7 @@ type
     ed: SynEdit
     path: string
     isImage: bool
-    image: Image
+    image: ImageData
     imageWidth: int
     imageHeight: int
     readOnly: bool

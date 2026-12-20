@@ -248,23 +248,14 @@ proc openBuffer(app: App, path: string): int =
     return -1
 
   if isImg:
-    let img = loadImage(path)
-    if img.int == 0:
+    let img = loadImageData(path)
+    if img == nil:
       discard app.notificationManager.error("Failed to load image: " & path.extractFilename)
       return -1
-    # Get image dimensions via pixie
-    var imgW, imgH: int
-    try:
-      let pixieImg = readImage(path)
-      imgW = pixieImg.width
-      imgH = pixieImg.height
-    except CatchableError:
-      imgW = 0
-      imgH = 0
     var ed = createSynEdit(app.font, app.editorTheme())
     result = app.addAppBuffer(Buffer(
       documentId: -1, ed: ed, path: path, isImage: true, image: img,
-      imageWidth: imgW, imageHeight: imgH))
+      imageWidth: img.width, imageHeight: img.height))
     app.switchBuffer(result)
     app.buffers[result].lastSaveTick = getTicks()
     return result

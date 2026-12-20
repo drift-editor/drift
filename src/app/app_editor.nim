@@ -117,7 +117,7 @@ proc renderEditorPane*(app: App; paneEntry: PaneLayoutEntry;
   if b.diffPath.len > 0 and b.diffView != nil:
     b.diffView.render(bounds, app.font, isActive and app.focus == afEditor)
   elif b.isImage:
-    if b.image.int != 0:
+    if b.image != nil:
       let availW = bounds.w.float
       let availH = bounds.h.float
       let imgW = b.imageWidth.float
@@ -130,8 +130,8 @@ proc renderEditorPane*(app: App; paneEntry: PaneLayoutEntry;
         drawH = imgH * scale
       let dstX = bounds.x + int((availW - drawW) / 2)
       let dstY = bounds.y + int((availH - drawH) / 2)
-      drawImage(b.image, rect(0, 0, b.imageWidth, b.imageHeight),
-                rect(dstX, dstY, int(drawW), int(drawH)))
+      discard drawImageData(b.image,
+        rect(dstX, dstY, max(1, int(drawW)), max(1, int(drawH))))
   else:
     let ed = addr app.buffers[idx].ed
     ed[].render(bounds, showCursor = isActive and app.focus == afEditor)
