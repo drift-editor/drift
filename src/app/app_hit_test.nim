@@ -75,7 +75,7 @@ proc classifyNodeHit(app: App; layout: AppLayout; editorLayout: EditorLayout;
   if id.startsWith("tabBar-"):
     let bar = app.ensurePaneTabBar(node.paneId)
     let hit = bar.hitTest(point(x, y))
-    if hit.kind == thClose:
+    if hit.kind in {thClose, thScrollLeft, thScrollRight}:
       return HitTarget(kind: hkControl, nodeId: id, bounds: node.bounds,
                        paneId: node.paneId, cursor: curHand, interactive: true)
     if hit.kind == thTab:

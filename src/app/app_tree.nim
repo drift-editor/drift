@@ -59,6 +59,8 @@ template buildEditorRoot*(app, layout): Node =
     tabNode.onMouseMove = proc(n: Node, e: Event): bool =
       app.ensurePaneTabBar(paneId).handleHover(point(e.x, e.y))
       true
+    tabNode.onMouseWheel = proc(n: Node, e: Event): bool =
+      return app.ensurePaneTabBar(paneId).handleWheel(e)
     root.addChild(tabNode)
 
   for splitIdx, splitEntry in editorLayout.splits:

@@ -637,6 +637,7 @@ proc updateHoverAndCursor*(app: App; layout: AppLayout;
   if not hit.valid or not hit.target.nodeId.startsWith("tabBar-"):
     for _, bar in app.paneTabBars:
       bar.hoverCloseTabIndex = -1
+      bar.hoverScrollButton = 0
   app.syncCursor(hit)
 
 proc dispatchInputEvent*(app: App; e: Event; layout: AppLayout;
