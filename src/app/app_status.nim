@@ -31,6 +31,7 @@ proc updateStatus(app: App) =
   var lspIdx = -1
   var dapIdx = -1
   var aiIdx = -1
+  var terminalIdx = -1
   var currLine = 0
   var currCol = 0
   let branch = app.gitPanel.currentBranch
@@ -44,10 +45,11 @@ proc updateStatus(app: App) =
       @[branchLabel, "No file"]
     else:
       @["No file"]
-    rightSections = @[app.lspStatusString(), app.dapStatusString(), "AI"]
+    rightSections = @[app.lspStatusString(), app.dapStatusString(), "AI", ""]
     lspIdx = 0
     dapIdx = 1
     aiIdx = 2
+    terminalIdx = 3
   else:
     let b = app.buffers[app.currentBuffer]
     let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
@@ -57,17 +59,20 @@ proc updateStatus(app: App) =
         $b.imageWidth & " x " & $b.imageHeight,
         app.lspStatusString(),
         app.dapStatusString(),
-        "AI"
+        "AI",
+        ""
       ]
       lspIdx = 1
       dapIdx = 2
       aiIdx = 3
+      terminalIdx = 4
     elif b.diffPath.len > 0:
       leftSections = @[name]
-      rightSections = @["Diff", app.lspStatusString(), app.dapStatusString(), "AI"]
+      rightSections = @["Diff", app.lspStatusString(), app.dapStatusString(), "AI", ""]
       lspIdx = 1
       dapIdx = 2
       aiIdx = 3
+      terminalIdx = 4
       app.statusBar.lineEndingIndex = -1
       app.statusBar.encodingIndex = -1
     else:
@@ -88,15 +93,21 @@ proc updateStatus(app: App) =
         lang,
         app.lspStatusString(),
         app.dapStatusString(),
-        "AI"
+        "AI",
+        ""
       ]
       lspIdx = 4
       dapIdx = 5
       aiIdx = 6
+      terminalIdx = 7
       app.statusBar.encodingIndex = 1
       app.statusBar.lineEndingIndex = 2
 
-  let statusText = leftSections.join(" | ") & " :: " & rightSections.join(" | ")
+  var rightTextParts: seq[string]
+  for s in rightSections:
+    if s.len > 0:
+      rightTextParts.add(s)
+  let statusText = leftSections.join(" | ") & " :: " & rightTextParts.join(" | ")
   if statusText != app.lastStatusText or currLine != app.lastCurrentLine or currCol != app.lastCurrentCol:
     app.statusBar.leftSections = leftSections
     app.statusBar.rightSections = rightSections
@@ -105,7 +116,12 @@ proc updateStatus(app: App) =
     else:
       newSeq[IconId](leftSections.len)
     app.statusBar.rightIcons = newSeq[IconId](rightSections.len)
-    app.statusBar.rightIcons[^1] = iiSparkle
+    app.statusBar.rightCompact = newSeq[bool](rightSections.len)
+    if aiIdx >= 0:
+      app.statusBar.rightIcons[aiIdx] = iiSparkle
+    if terminalIdx >= 0:
+      app.statusBar.rightIcons[terminalIdx] = iiTerminal
+      app.statusBar.rightCompact[terminalIdx] = true
     app.statusBar.rightColors = @[]
     for _ in 0 ..< rightSections.len:
       app.statusBar.rightColors.add(color(0, 0, 0, 0))
@@ -113,6 +129,7 @@ proc updateStatus(app: App) =
     app.statusBar.lspIndex = lspIdx
     app.statusBar.dapIndex = dapIdx
     app.statusBar.aiIndex = aiIdx
+    app.statusBar.terminalIndex = terminalIdx
     app.lastStatusText = statusText
     app.lastCurrentLine = currLine
     app.lastCurrentCol = currCol
@@ -176,6 +193,10 @@ proc sectionBoundsAtIndex(app: App, statusBounds: coords.Rect, idx: int): coords
 
 proc aiSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
   sectionBoundsAtIndex(app, statusBounds, app.statusBar.aiIndex)
+
+
+proc terminalSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
+  sectionBoundsAtIndex(app, statusBounds, app.statusBar.terminalIndex)
 
 
 proc pushClipboardHistory*(app: App, text: string) =

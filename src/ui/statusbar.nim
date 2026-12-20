@@ -19,30 +19,34 @@ type
     leftColors*: seq[Color]   ## parallel to leftSections; zero color = use default
     rightIcons*: seq[IconId]  ## parallel to rightSections
     rightColors*: seq[Color]  ## parallel to rightSections
+    rightCompact*: seq[bool]  ## parallel to rightSections; icon-only section
     lspStatusColor*: Color    ## filled status dot after the LSP section (alpha 0 = none)
     hoverRightIndex*: int     ## -1 = none
     activeRightIndex*: int    ## -1 = none
     lspIndex*: int            ## -1 = not present
     dapIndex*: int            ## -1 = not present
     aiIndex*: int             ## -1 = not present
+    terminalIndex*: int       ## -1 = not present
     lineEndingIndex*: int     ## -1 = not present
     encodingIndex*: int       ## -1 = not present
     rightSectionBounds*: seq[Rect]  ## computed during render, parallel to rightSections
 
 proc newStatusBar*(): StatusBar =
   StatusBar(leftSections: @[], rightSections: @[], leftIcons: @[], leftColors: @[],
-            rightIcons: @[], rightColors: @[],
+            rightIcons: @[], rightColors: @[], rightCompact: @[],
             lspStatusColor: color(0, 0, 0, 0),
             hoverRightIndex: -1, activeRightIndex: -1, lspIndex: -1, dapIndex: -1,
-            aiIndex: -1, lineEndingIndex: -1, encodingIndex: -1)
+            aiIndex: -1, terminalIndex: -1, lineEndingIndex: -1, encodingIndex: -1)
 
 proc rightSectionWidth*(bar: StatusBar; font: Font; i: int): int =
   ## Width of right section i, including its icon and (for the LSP section)
   ## its status dot. Shared by rendering and click hit-testing.
   if i < 0 or i >= bar.rightSections.len: return 0
+  let icon = if i < bar.rightIcons.len: bar.rightIcons[i] else: iiNone
+  if i < bar.rightCompact.len and bar.rightCompact[i] and icon != iiNone:
+    return 16 + SectionPadding * 2
   let ext = font.measureText(bar.rightSections[i])
   result = ext.w + SectionPadding * 2
-  let icon = if i < bar.rightIcons.len: bar.rightIcons[i] else: iiNone
   if icon != iiNone:
     result += 16 + 4
   if i == bar.lspIndex and bar.lspStatusColor.a > 0:
@@ -92,10 +96,13 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
     let sectionW = sectionWidths[i]
     let isHovered = i == bar.hoverRightIndex
     let isActive = i == bar.activeRightIndex
+    let icon = if i < bar.rightIcons.len: bar.rightIcons[i] else: iiNone
+    let compact = i < bar.rightCompact.len and bar.rightCompact[i] and
+                  icon != iiNone
 
     # Hover / active background pill
     if isHovered or isActive:
-      let pad = if isActive: 4 else: 2
+      let pad = if compact or isActive: 4 else: 2
       let pillAlpha = if isActive: 40 else: 25
       var pillColor = hoverBg
       if isActive:
@@ -104,23 +111,25 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
         pillColor = color(hoverBg.r, hoverBg.g, hoverBg.b, uint8(pillAlpha))
       fillRect(rect(x + pad, bounds.y + pad, sectionW - pad * 2, StatusBarHeight - pad * 2), pillColor)
 
-    let icon = if i < bar.rightIcons.len: bar.rightIcons[i] else: iiNone
-    let iconX = x
-    if icon != iiNone:
-      drawIcon(icon, iconX, iconY)
-
-    let textX = if icon != iiNone: x + 16 + 4 else: x
-    let textColor = if isActive:
-      accentC
-    elif i < bar.rightColors.len and bar.rightColors[i] != color(0, 0, 0, 0):
-      bar.rightColors[i]
+    if compact:
+      drawIcon(icon, x + (sectionW - 16) div 2, iconY)
     else:
-      textC
-    let textExt = font.drawText(textX, textY, text, textColor, color(0, 0, 0, 0))
-    if i == bar.lspIndex and bar.lspStatusColor.a > 0:
-      let dotCx = textX + textExt.w + StatusDotGap + StatusDotRadius
-      let dotCy = bounds.y + StatusBarHeight div 2
-      fillStatusDot(dotCx, dotCy, StatusDotRadius, bar.lspStatusColor)
+      let iconX = x
+      if icon != iiNone:
+        drawIcon(icon, iconX, iconY)
+
+      let textX = if icon != iiNone: x + 16 + 4 else: x
+      let textColor = if isActive:
+        accentC
+      elif i < bar.rightColors.len and bar.rightColors[i] != color(0, 0, 0, 0):
+        bar.rightColors[i]
+      else:
+        textC
+      let textExt = font.drawText(textX, textY, text, textColor, color(0, 0, 0, 0))
+      if i == bar.lspIndex and bar.lspStatusColor.a > 0:
+        let dotCx = textX + textExt.w + StatusDotGap + StatusDotRadius
+        let dotCy = bounds.y + StatusBarHeight div 2
+        fillStatusDot(dotCx, dotCy, StatusDotRadius, bar.lspStatusColor)
     bar.rightSectionBounds[i] = rect(x, bounds.y, sectionW, bounds.h)
     x += sectionW
     if i < bar.rightSections.len - 1:

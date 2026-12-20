@@ -1286,6 +1286,11 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
 
     # Status bar
     app.updateStatus()
+    app.statusBar.activeRightIndex =
+      if app.showTerminal and app.bottomPanelTab == "terminal":
+        app.statusBar.terminalIndex
+      else:
+        -1
     app.statusBar.render(app.statusFont, statusBounds)
 
     # Terminal / Problems bottom panel

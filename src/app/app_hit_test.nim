@@ -162,7 +162,7 @@ proc classifyNodeHit(app: App; layout: AppLayout; editorLayout: EditorLayout;
     return HitTarget(kind: hkControl, nodeId: id, bounds: node.bounds,
                      cursor: curHand, interactive: true)
   if id in ["aiSection", "lspSection", "branchSection", "diagSection",
-            "lineEndingSection", "encodingSection"]:
+            "lineEndingSection", "encodingSection", "terminalSection"]:
     return HitTarget(kind: hkStatusSection, nodeId: id, bounds: node.bounds,
                      cursor: curHand, interactive: true)
   if id == "diagPanel" or id == "debugPanel" or id == "statusBar":

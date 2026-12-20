@@ -164,4 +164,47 @@ discard app.dispatchInputEvent(Event(kind: MouseMoveEvent,
   x: lspBounds.x + 4, y: lspBounds.y + 4), layout, editorLayout)
 check(not app.tooltip.visible, "hovering LSP status does not show a tooltip")
 
+# Status bar terminal button opens/focuses the terminal and toggles it closed.
+app.statusBar = newStatusBar()
+app.statusBar.rightSections = @["AI", ""]
+app.statusBar.rightIcons = @[iiSparkle, iiTerminal]
+app.statusBar.rightColors = @[uiscreen.color(0, 0, 0, 0), uiscreen.color(0, 0, 0, 0)]
+app.statusBar.rightCompact = @[false, true]
+app.statusBar.aiIndex = 0
+app.statusBar.terminalIndex = 1
+app.showTerminal = false
+app.bottomPanelTab = "problems"
+app.focus = afEditor
+let closedLayout = computeLayout(app.width, app.height, app.sidebarVisible,
+                                 app.showTerminal, app.terminalHeight,
+                                 app.sidebarWidth, app.aiPanelVisible,
+                                 app.aiPanelWidth)
+app.statusBar.render(app.statusFont, closedLayout.status)
+let termBounds = app.terminalSectionBounds(closedLayout.status)
+check(termBounds.w > 0, "terminal status icon has clickable bounds")
+app.rootNode = buildNodeTree(app, closedLayout)
+discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
+  x: termBounds.x + termBounds.w div 2,
+  y: termBounds.y + termBounds.h div 2,
+  button: LeftButton, clicks: 1), closedLayout,
+  app.editorLayoutFor(closedLayout.editor))
+check(app.showTerminal, "terminal status icon shows the bottom panel")
+check(app.bottomPanelTab == "terminal", "terminal status icon selects the terminal tab")
+check(app.focus == afTerminal, "terminal status icon focuses the terminal")
+
+let openLayout = computeLayout(app.width, app.height, app.sidebarVisible,
+                               app.showTerminal, app.terminalHeight,
+                               app.sidebarWidth, app.aiPanelVisible,
+                               app.aiPanelWidth)
+app.statusBar.render(app.statusFont, openLayout.status)
+let openTermBounds = app.terminalSectionBounds(openLayout.status)
+app.rootNode = buildNodeTree(app, openLayout)
+discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
+  x: openTermBounds.x + openTermBounds.w div 2,
+  y: openTermBounds.y + openTermBounds.h div 2,
+  button: LeftButton, clicks: 1), openLayout,
+  app.editorLayoutFor(openLayout.editor))
+check(not app.showTerminal, "clicking terminal icon again hides the bottom panel")
+check(app.focus == afEditor, "closing terminal returns focus to editor")
+
 echo "All app interaction tests passed!"

@@ -85,4 +85,23 @@ bar.lspStatusColor = color(0, 0, 0, 0)
 check(bar.rightSectionWidth(font, 0) == lspTextW + SectionPadding * 2,
       "no dot width when status color is transparent")
 
+# Compact icon-only sections reserve a fixed square-ish click target.
+let compactBar = newStatusBar()
+compactBar.rightSections = @["AI", ""]
+compactBar.rightIcons = @[iiSparkle, iiTerminal]
+compactBar.rightColors = @[color(0, 0, 0, 0), color(0, 0, 0, 0)]
+compactBar.rightCompact = @[false, true]
+check(compactBar.rightSectionWidth(font, 1) == 16 + SectionPadding * 2,
+      "compact icon section width is independent of text")
+texts.setLen(0)
+compactBar.render(font, bounds)
+check(compactBar.rightSectionBounds.len == 2 and
+      compactBar.rightSectionBounds[1].w == 16 + SectionPadding * 2,
+      "compact section bounds match its hit-test width")
+var drewEmptyCompactText = false
+for t in texts:
+  if t.s.len == 0:
+    drewEmptyCompactText = true
+check(not drewEmptyCompactText, "compact icon section draws no text")
+
 echo "All status bar tests passed!"

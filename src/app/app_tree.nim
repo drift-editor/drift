@@ -252,6 +252,24 @@ template buildEditorRoot*(app, layout): Node =
       true
     statusNode.addChild(aiNode)
 
+  let terminalBounds = app.terminalSectionBounds(layout.status)
+  if terminalBounds.w > 0:
+    let terminalNode = newNode("terminalSection")
+    terminalNode.bounds = terminalBounds
+    terminalNode.zIndex = 5
+    terminalNode.hitKind = hkStatusSection
+    terminalNode.onMouseDown = proc(n: Node, e: Event): bool =
+      if app.showTerminal and app.bottomPanelTab == "terminal":
+        app.showTerminal = false
+        if app.focus == afTerminal:
+          app.focus = afEditor
+      else:
+        app.showTerminal = true
+        app.bottomPanelTab = "terminal"
+        app.focus = afTerminal
+      true
+    statusNode.addChild(terminalNode)
+
   let lspBounds = app.lspSectionBounds(layout.status)
   if lspBounds.w > 0:
     let lspNode = newNode("lspSection")
