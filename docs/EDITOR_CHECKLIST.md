@@ -39,7 +39,7 @@
 
 ## 3. 基础功能 Checklist 与 Drift 现状
 
-统计（修复后）：**52 项中 ✅ 31 项、🟡 10 项、❌ 11 项。**
+统计（修复后）：**52 项中 ✅ 33 项、🟡 9 项、❌ 10 项。**
 
 ### 3.1 Text Editing Core
 
@@ -47,11 +47,11 @@
 |---|---|---|---|
 | Insert / Delete text | ✅ | `SynEdit.handleInput` 处理 `TextInputEvent`；`insertText` / `deleteKey` | 自动闭合与选中选区语义已修复 |
 | Backspace / Delete | ✅ | `backspace(smartIndent = s.smartIndent)`、`deleteKey`、`deleteWordLeft/Right` | 智能缩进开关已接入配置 |
-| Cursor movement（字符、单词、行） | ✅ | `left/right(ctrl)`、`up/down`、`gotoPos` | 上下移动按逻辑行而非软换行后的视觉行；macOS 上 Option+方向键未映射为按词移动 |
+| Cursor movement（字符、单词、行） | ✅ | `left/right(ctrl)`、`up/down`、`gotoPos`；`handleInput` 中 `Ctrl`/`Option(Alt)` 均触发按词移动与按词删除（`Option+←/→`、`Option+Shift+←/→`、`Option+Backspace/Delete`） | 上下移动按逻辑行而非软换行后的视觉行 |
 | Home / End | ✅ | 智能 Home（首个非空白 ↔ 行首）；End 到行尾；`Ctrl+Home/End` 跳文档首尾 | — |
 | Page Up / Page Down | ✅ | `pageUp` / `pageDown`；`Shift+PageUp/PageDown` 保持并扩展选区 | 只按 `span - 2` 行滚动 |
 | Text selection | ✅ | 方向键+Shift、Shift+Home/End、`Shift+PageUp/PageDown`、`Ctrl+Shift+Home/End`、鼠标拖选、双击选词、三击选行、Shift+点击 | 有回归测试 |
-| Select All | ✅ | `SynEdit.handleInput` 内 `Ctrl+A` → `selectAll` | 未注册为命令，非编辑器焦点不生效；右键菜单也没有 Select All |
+| Select All | ✅ | 注册为 `edit.selectAll` 命令并绑定 `Ctrl+A`（`app_commands.nim`），命令面板可检索；编辑器右键菜单也有 Select All；`SynEdit.handleInput` 内仍保留 `Ctrl+A` 兜底 | — |
 | Mouse drag selection | ✅ | `mouseDragging` / `dragStartPos`；指针捕获由 `app_interaction` 管理 | 有交互测试 `test_app_interaction` |
 | Multi-line editing | ✅ | 缓冲区按行存储，插入/删除/选择均可跨行 | — |
 | Undo / Redo | ✅ | `Action` + `version` 分组；按词粒度合并连续输入；`indent/dedent/comment` 共享 version | 自动闭合的成对退格改为 `deletePair`，不再清空撤销栈/脏状态（回归测试覆盖） |
@@ -85,7 +85,7 @@
 | Find Next / Previous | ✅ | `F3` / `Shift+F3`；`Ctrl+G` 只绑定 `navigate.gotoLine` | 已移除命令表静默覆盖冲突 |
 | Search Highlighting | ✅ | `updateMarkers` 给所有匹配加 marker，当前匹配高亮 | 关闭查找时清 marker |
 | Go to Line | ✅ | `Ctrl+G` 输入框 → `gotoLine`，越界会 clamp | 无列号输入；负数/非数字静默忽略 |
-| Go to Matching Bracket | ❌ | `app_lang.findMatchingBracket` 只用于高亮 | 没有命令、快捷键或选区跳转到配对括号 |
+| Go to Matching Bracket | ✅ | `app.gotoMatchingBracket` + `navigate.matchingBracket` 命令，绑定 `Ctrl+Shift+/`，命令面板有入口；`test_editor_bugs.nim` 覆盖嵌套、引号、不匹配不移动 | — |
 | Go to Word | ❌ | 无“跳到单词 / 选区匹配词”命令；`Ctrl+Space` 是词索引补全，`workbench.gotoSymbol` 是 LSP 符号 | 需明确产品定义（同词跳转 / 下一个匹配词） |
 | Document Outline（进阶） | 🟡 | 命令面板有 LSP `workbench.gotoSymbol` / `gotoSymbolInWorkspace`；Sticky Scroll 显示作用域标题 | 没有常驻 Outline 面板；命令面板已移除与 `folder.open`/`view.toggleTerminal` 冲突的假快捷键显示 |
 
@@ -102,7 +102,7 @@
 | HiDPI Support | 🟡 | uirelays 提供 `scaleX/scaleY/uiScale`；cocoa 后端按 backing scale 渲染；Drift 只把 `layout.scaleX` 传给 `setIconScale` | 字体和布局尺寸不随 `uiScale` 缩放；无跨平台 HiDPI 测试 |
 | Multiple Selection | ❌ | 无多光标；`core/selection.nim` 的 `MultiSelection` 未接入；分屏只是同一缓冲区多个独立视图 | 缺 add cursor above/below、点击加光标、全选同词、重叠合并、多光标编辑/撤销同步 |
 | Read-only Mode | ❌ | `SynEdit.readOnly: int` 只保护前缀位置（终端输出/标签列表），`Buffer.readOnly` 仅 diff 视图设置；无用户可见切换 | 编辑命令（deleteLine / toggleComment 等）也不检查只读标记；需统一只读模式 |
-| Context Menu | 🟡 | 编辑器右键只有 Cut / Copy / Paste，且有选区/剪贴板才显示 | `ui/context_menu.nim` 的 `buildEditorContextMenu`（含 Select All）未使用；缺 Undo/Redo、Toggle Comment、Go to Definition、Find Selection 等，也无禁用态 |
+| Context Menu | ✅ | 编辑器右键菜单由 `ui/context_menu.nim` 的 `populateEditorContextMenu` / `buildEditorContextMenu` 构建：Undo / Redo / Cut / Copy / Paste / Select All / Toggle Line Comment / Find Selection / Go to Definition，均按选区、剪贴板、撤销栈、只读与 LSP 状态置灰，点击走 `app.commands.exec` 与快捷键同一命令；Diff/图片缓冲保留精简剪贴板菜单；`test_editor_bugs.nim` 覆盖菜单项与禁用态 | — |
 | Keyboard Shortcut Customization | 🟡 | `keybindings.toml` + 文件 mtime 热重载，可覆盖 `app.commands` 已注册 id；`Ctrl+Shift+F`(工作区搜索)、`Shift+Alt+F`(格式化)、`F2`(重命名)、`Shift+F12`(引用) 已真正绑定；有默认注释模板 | 仍无冲突检测 UI；可用键名表有限；部分仅命令面板命令不可覆盖 |
 
 ### 3.5 File Handling
@@ -145,11 +145,9 @@
 | Whitespace Rendering | 代码对齐与排查不可见字符 | `showWhitespace` 配置；空格/制表符/行尾绘制；不污染复制与保存 |
 | Multiple Selection | 批量编辑效率 | 多光标模型（光标列表 + 主光标）、`Ctrl+Alt+Up/Down`、`Ctrl+D` 加选同词、统一撤销组 |
 | Read-only Mode | 防误编辑 / 查看生成文件 | 命令切换 + 状态栏指示；所有编辑入口统一守卫（输入、粘贴、行操作、自动闭合、命令） |
-| Go to Matching Bracket | 导航基本能力 | 复用 `findMatchingBracket`，加命令/快捷键，找不到时不移动 |
 | Toggle Comment 完整语义 | 多行注释是高频操作 | 多行选区、按语言前缀、混合注释统一加/去、单个撤销组 |
 | Word Wrap 开关 + 横向滚动 | 长行代码/日志查看 | 配置 `wordWrap`（默认策略明确）；关闭后 `firstColumn/xOffset` 水平滚动；开启时上下移动按视觉行 |
 | 字体设置 / 字号缩放 | 可读性与可访问性 | 配置字体族/字号 + `Ctrl+= / Ctrl+- / Ctrl+0`；重建编辑器字体并刷新布局 |
-| 右键菜单补全 | 基本编辑入口 | 接入已有 `buildEditorContextMenu` 并补 Undo/Redo、Comment、Find Selection、Go to Definition 与禁用态 |
 | 命令/快捷键统一注册 | 避免“显示了但按不出来” | 所有命令统一注册到 `commands`；快捷键从注册表生成；冲突检测 |
 
 ### P2：体验与进阶
@@ -233,7 +231,7 @@
 | 指针捕获 / 交互路由 | `test_interaction.nim`、`test_app_interaction.nim` |
 | 语法高亮 / 主题对比度 | `test_syntax_highlighting.nim`、`test_theme_contrast.nim` |
 | 分屏 / 标签 / 面板 | `test_split_editor.nim`、`test_tabs.nim`、`test_tab_app.nim`、`test_pane_tree.nim` |
-| Bug 回归：自动闭合、选区/导航、autoIndent/括号高亮开关、未保存关闭/退出确认、EOL/Tab/编码保真、快捷键绑定 | `test_editor_bugs.nim` |
+| Bug 回归：自动闭合、选区/导航、autoIndent/括号高亮开关、未保存关闭/退出确认、EOL/Tab/编码保真、快捷键绑定、Option 按词移动、编辑器右键菜单 | `test_editor_bugs.nim` |
 
 **明显缺口**：无 IME 测试、无多光标/折叠/只读/字体缩放测试、无快捷键解析冲突 UI 测试、无大文件基准；EOL/编码回归已由 `test_editor_bugs.nim` 覆盖。
 
@@ -246,7 +244,8 @@
    - ✅ `autoIndent` / `bracketHighlight` 开关实际生效；补齐真实快捷键并清理 `Ctrl+G` 冲突。
 2. **M1 — L1/L2 行为补齐**
    - ✅ `Shift+PageUp/PageDown`、`Ctrl+Home/End`、选区包裹自动闭合。
-   - Toggle Comment 多行/多语言；Go to Matching Bracket；右键菜单补全。
+   - ✅ Go to Matching Bracket；编辑器右键菜单补全（含禁用态）；`Ctrl+A` 注册为 `edit.selectAll`；macOS `Option+←/→` 按词移动。
+   - Toggle Comment 多行/多语言。
    - IME 真机验收并修预编辑/候选窗定位（主要在 uirelays 平台后端）。
 3. **M2 — L2 核心能力**
    - Code Folding、Whitespace Rendering、Read-only Mode、Multiple Selection、Word Wrap 开关+横向滚动、字体/字号缩放。

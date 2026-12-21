@@ -479,17 +479,47 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
         app.contextMenu.showAt(e.x, e.y, app.width, app.height)
         result = true
     elif app.currentBuffer >= 0 and app.paneEditorBounds(editorLayout, app.activePaneId).contains(point(e.x, e.y)):
-      app.contextMenu.clear()
-      let hasSelection = app.buffers[app.currentBuffer].ed.getSelectedText().len > 0
-      if hasSelection:
-        app.contextMenu.addItem("cut", "Cut", proc() =
-          app.commands.exec("edit.cut"))
-        app.contextMenu.addItem("copy", "Copy", proc() =
-          app.commands.exec("edit.copy"))
-      app.contextMenu.addItem("paste", "Paste", proc() =
-        app.commands.exec("edit.paste"))
-      if hasSelection or getClipboardText().len > 0:
-        app.contextMenu.showAt(e.x, e.y)
+      let b = app.buffers[app.currentBuffer]
+      let isDiff = b.diffPath.len > 0 and b.diffView != nil
+      if b.isImage or isDiff:
+        # Diff and image buffers keep the minimal clipboard menu.
+        app.contextMenu.clear()
+        let hasSelection = b.ed.getSelectedText().len > 0
+        if hasSelection:
+          app.contextMenu.addItem("cut", "Cut", proc() =
+            app.commands.exec("edit.cut"))
+          app.contextMenu.addItem("copy", "Copy", proc() =
+            app.commands.exec("edit.copy"))
+        app.contextMenu.addItem("paste", "Paste", proc() =
+          app.commands.exec("edit.paste"))
+        if hasSelection or getClipboardText().len > 0:
+          app.contextMenu.showAt(e.x, e.y)
+      else:
+        let ed = addr app.buffers[app.currentBuffer].ed
+        var state = EditorMenuState()
+        state.hasSelection = ed[].getSelectedText().len > 0
+        state.hasClipboard = getClipboardText().len > 0
+        state.canUndo = ed[].hasUndo
+        state.canRedo = ed[].hasRedo
+        state.editable = not b.readOnly
+        state.canSelectAll = ed[].len > 0
+        state.canFindSelection = state.hasSelection
+        state.canGoToDefinition =
+          app.lspThread != nil and app.lspThread.isReady.load(moAcquire) and
+          b.path.len > 0 and
+          app.lspServerForLanguage(languageIdFor(b.path)).len > 0
+        var actions = EditorMenuActions()
+        actions.undo = proc() = app.commands.exec("edit.undo")
+        actions.redo = proc() = app.commands.exec("edit.redo")
+        actions.cut = proc() = app.commands.exec("edit.cut")
+        actions.copy = proc() = app.commands.exec("edit.copy")
+        actions.paste = proc() = app.commands.exec("edit.paste")
+        actions.selectAll = proc() = app.commands.exec("edit.selectAll")
+        actions.toggleComment = proc() = app.commands.exec("edit.toggleComment")
+        actions.findSelection = proc() = app.commands.exec("search.find")
+        actions.goToDefinition = proc() = app.commands.exec("editor.gotoDefinition")
+        populateEditorContextMenu(app.contextMenu, state, actions)
+        app.contextMenu.showAt(e.x, e.y, app.width, app.height)
       result = true
   return result
 

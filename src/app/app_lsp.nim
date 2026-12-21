@@ -121,6 +121,22 @@ proc findReferences*(app: App) =
     return
   app.lspThread.requestReferences(b.path, b.ed.currentLine, b.ed.currentCol)
 
+proc gotoDefinition*(app: App) =
+  ## Jump to the definition of the symbol at the caret via LSP.
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    return
+  let b = app.buffers[app.currentBuffer]
+  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil):
+    return
+  let lang = languageIdFor(b.path)
+  if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:
+    discard app.notificationManager.info("Go to Definition is not available for this file type")
+    return
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire):
+    discard app.notificationManager.info("LSP is not ready")
+    return
+  app.lspThread.requestDefinition(b.path, b.ed.currentLine, b.ed.currentCol)
+
 proc lspExeFor(serverName: string): string =
   case serverName
   of "languageserver": "nimlangserver"

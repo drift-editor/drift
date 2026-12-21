@@ -158,6 +158,9 @@ template initCommands*(app: untyped): untyped =
     app.commands.bindKey({ShiftPressed}, KeyF12, "editor.findReferences")
     app.commands.register("editor.findReferences") do (): app.findReferences()
 
+    app.commands.bindKey({}, KeyF12, "editor.gotoDefinition")
+    app.commands.register("editor.gotoDefinition") do (): app.gotoDefinition()
+
     # Command palette
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyP, "workbench.showCommands")
     app.commands.register("workbench.showCommands") do ():
@@ -235,6 +238,10 @@ template initCommands*(app: untyped): untyped =
     app.commands.bindKey({CtrlPressed}, KeyL, "edit.selectLine")
     app.commands.register("edit.selectLine") do ():
       withEd: ed.selectLine()
+
+    app.commands.bindKey({CtrlPressed}, KeyA, "edit.selectAll")
+    app.commands.register("edit.selectAll") do ():
+      withEd: ed.selectAll()
 
     app.commands.bindKey({CtrlPressed}, KeyD, "edit.duplicateSelection")
     app.commands.register("edit.duplicateSelection") do ():

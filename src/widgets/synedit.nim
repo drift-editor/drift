@@ -2436,6 +2436,14 @@ proc applyRedo(s: var SynEdit; a: Action) =
 template canUndo(s: SynEdit): bool =
   s.undoIdx >= 0 and s.undoIdx < s.actions.len
 
+proc hasUndo*(s: SynEdit): bool {.inline.} =
+  ## Whether an undo step is available (for menus and toolbar states).
+  s.canUndo
+
+proc hasRedo*(s: SynEdit): bool {.inline.} =
+  ## Whether a redo step is available.
+  s.undoIdx + 1 < s.actions.len
+
 proc undo*(s: var SynEdit) =
   ## Undo all actions sharing the same version number in one step.
   ## Compound operations like indent (which emit N inserts) share a
@@ -2572,7 +2580,7 @@ proc pageDown(s: var SynEdit) =
 # Selection
 # ---------------------------------------------------------------------------
 
-proc selectAll(s: var SynEdit) =
+proc selectAll*(s: var SynEdit) =
   s.selected = (0, s.len - 1)
 
 proc deselect*(s: var SynEdit) {.inline.} =
@@ -4668,14 +4676,18 @@ proc handleInput*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditActi
     if focused:
       let ctrl = CtrlPressed in e.mods or GuiPressed in e.mods
       let shift = ShiftPressed in e.mods
+      # Option/Alt is the macOS word-movement modifier (Option+Left/Right),
+      # and also deletes a word with Option+Backspace/Delete.
+      let alt = AltPressed in e.mods
+      let word = ctrl or alt
 
       case e.key
       of KeyLeft:
-        if shift: s.selectLeft(ctrl)
-        else: s.deselect(); s.left(ctrl)
+        if shift: s.selectLeft(word)
+        else: s.deselect(); s.left(word)
       of KeyRight:
-        if shift: s.selectRight(ctrl)
-        else: s.deselect(); s.right(ctrl)
+        if shift: s.selectRight(word)
+        else: s.deselect(); s.right(word)
       of KeyUp:
         if shift: s.selectUp(false)
         elif ctrl: s.scrollLines(-3)
@@ -4719,10 +4731,10 @@ proc handleInput*(s: var SynEdit; e: Event; area: Rect; focused: bool): EditActi
         if shift: s.pageDownSelect()
         else: s.deselect(); s.pageDown()
       of KeyBackspace:
-        if ctrl: s.deleteWordLeft()
+        if word: s.deleteWordLeft()
         else: s.backspace(smartIndent = s.smartIndent)
       of KeyDelete:
-        if ctrl: s.deleteWordRight()
+        if word: s.deleteWordRight()
         else: s.deleteKey()
       of KeyEnter:
         s.insertEnter(smartIndent = s.smartIndent)

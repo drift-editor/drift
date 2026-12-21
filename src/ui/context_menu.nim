@@ -101,8 +101,12 @@ proc addItem*(menu: ContextMenu, item: MenuItem) =
     item.submenu.parent = menu
   menu.items.add(item)
 
-proc addItem*(menu: ContextMenu, id, label: string, action: proc() = nil) =
-  menu.addItem(newMenuItem(id, label, action))
+proc addItem*(menu: ContextMenu, id, label: string, action: proc() = nil,
+              shortcut = "", enabled = true) =
+  let item = newMenuItem(id, label, action)
+  item.shortcut = shortcut
+  item.isEnabled = enabled
+  menu.addItem(item)
 
 proc addSeparator*(menu: ContextMenu) =
   menu.addItem(newSeparator())
@@ -357,7 +361,8 @@ proc render*(menu: ContextMenu) =
                          itemBounds.x + itemBounds.w - shortcutWidth - 8,
                          y + 5,
                          item.shortcut,
-                         currentTheme.getColor(tcTextSecondary),
+                         if item.isEnabled: currentTheme.getColor(tcTextSecondary)
+                         else: currentTheme.getColor(tcTextDisabled),
                          color(0, 0, 0, 0))
 
       # Submenu arrow
@@ -378,14 +383,53 @@ proc render*(menu: ContextMenu) =
 
 # Common Menu Builders
 
-proc buildEditorContextMenu*(font: Font, cut, copy, paste, selectAll: proc()): ContextMenu =
-  let menu = newContextMenu(font)
-  menu.addItem("cut", "Cut", cut)
-  menu.addItem("copy", "Copy", copy)
-  menu.addItem("paste", "Paste", paste)
+type
+  EditorMenuState* = object
+    ## What the editor can do right now; drives enabled/disabled items.
+    hasSelection*: bool
+    hasClipboard*: bool
+    canUndo*: bool
+    canRedo*: bool
+    editable*: bool
+    canSelectAll*: bool
+    canFindSelection*: bool
+    canGoToDefinition*: bool
+
+  EditorMenuActions* = object
+    ## Callbacks invoked by the editor context menu. The app wires these to
+    ## the same commands the keyboard shortcuts dispatch.
+    undo*, redo*: proc()
+    cut*, copy*, paste*, selectAll*: proc()
+    toggleComment*, findSelection*, goToDefinition*: proc()
+
+proc populateEditorContextMenu*(menu: ContextMenu; state: EditorMenuState;
+                                actions: EditorMenuActions) =
+  ## Fill `menu` with the editor actions, greying out the ones that would
+  ## do nothing in `state`.
+  menu.clear()
+  menu.addItem("undo", "Undo", actions.undo, "Ctrl+Z", state.canUndo)
+  menu.addItem("redo", "Redo", actions.redo, "Ctrl+Shift+Z", state.canRedo)
   menu.addSeparator()
-  menu.addItem("selectAll", "Select All", selectAll)
-  menu
+  menu.addItem("cut", "Cut", actions.cut, "Ctrl+X",
+               state.editable and state.hasSelection)
+  menu.addItem("copy", "Copy", actions.copy, "Ctrl+C", state.hasSelection)
+  menu.addItem("paste", "Paste", actions.paste, "Ctrl+V",
+               state.editable and state.hasClipboard)
+  menu.addSeparator()
+  menu.addItem("selectAll", "Select All", actions.selectAll, "Ctrl+A",
+               state.canSelectAll)
+  menu.addSeparator()
+  menu.addItem("toggleComment", "Toggle Line Comment", actions.toggleComment,
+               "Ctrl+/", state.editable)
+  menu.addItem("findSelection", "Find Selection", actions.findSelection,
+               "Ctrl+F", state.canFindSelection)
+  menu.addItem("goToDefinition", "Go to Definition", actions.goToDefinition,
+               "F12", state.canGoToDefinition)
+
+proc buildEditorContextMenu*(font: Font; state: EditorMenuState;
+                             actions: EditorMenuActions): ContextMenu =
+  result = newContextMenu(font)
+  populateEditorContextMenu(result, state, actions)
 
 proc buildTabContextMenu*(font: Font, close, closeOthers, closeAll, closeRight: proc()): ContextMenu =
   let menu = newContextMenu(font)

@@ -376,6 +376,103 @@ block:
         "Enter uses the language-aware indent hook")
   removeDir(tmpDir)
 
+# --- Option+Left/Right word movement (macOS) --------------------------------
+block:
+  let idx = newEditor("foo bar baz")
+  let ed = addr app.buffers[idx].ed
+  ed[].gotoOffset(0)
+  discard app.handleEditorInput(app.activePaneId, keyEvent(KeyRight, {AltPressed}),
+                                editorLayout, true)
+  check(ed[].cursor == 3, "Option+Right moves to end of word, got: " & $ed[].cursor)
+  discard app.handleEditorInput(app.activePaneId, keyEvent(KeyRight, {AltPressed}),
+                                editorLayout, true)
+  check(ed[].cursor == 7, "Option+Right skips to next word end, got: " & $ed[].cursor)
+  discard app.handleEditorInput(app.activePaneId, keyEvent(KeyLeft, {AltPressed}),
+                                editorLayout, true)
+  check(ed[].cursor == 4, "Option+Left moves to start of word, got: " & $ed[].cursor)
+  ed[].gotoOffset(0)
+  discard app.handleEditorInput(app.activePaneId,
+                                keyEvent(KeyRight, {AltPressed, ShiftPressed}),
+                                editorLayout, true)
+  check(ed[].getSelectedText() == "foo", "Option+Shift+Right selects the word")
+  ed[].gotoOffset(ed[].len)
+  discard app.handleEditorInput(app.activePaneId, keyEvent(KeyBackspace, {AltPressed}),
+                                editorLayout, true)
+  check(ed[].fullText() == "foo bar ",
+        "Option+Backspace deletes the previous word, got: " & ed[].fullText())
+
+# --- editor context menu ----------------------------------------------------
+block:
+  app.contextMenu = newContextMenu(app.uiFont)
+  app.sidebarVisible = false
+  app.showTerminal = false
+  app.aiPanelVisible = false
+  app.focus = afEditor
+  let idx = newEditor("")
+  let menuLayout = computeLayout(app.width, app.height, app.sidebarVisible,
+                                 app.showTerminal, app.terminalHeight,
+                                 app.sidebarWidth, app.aiPanelVisible,
+                                 app.aiPanelWidth)
+  let menuEditorLayout = app.editorLayoutFor(menuLayout.editor)
+  let eb = app.paneEditorBounds(menuEditorLayout, app.activePaneId)
+  proc openEditorMenu() =
+    discard app.handleContextMenuAt(menuLayout, menuEditorLayout,
+      Event(kind: MouseDownEvent, x: eb.x + 20, y: eb.y + 20,
+            button: RightButton))
+  proc menuItem(id: string): MenuItem =
+    for it in app.contextMenu.items:
+      if it.id == id: return it
+    nil
+
+  openEditorMenu()
+  check(app.contextMenu.isVisible, "right-click in editor opens context menu")
+  var menuIds: seq[string] = @[]
+  for it in app.contextMenu.items:
+    menuIds.add it.id
+  for id in ["undo", "redo", "cut", "copy", "paste", "selectAll",
+             "toggleComment", "findSelection", "goToDefinition"]:
+    check(id in menuIds, id & " present in editor context menu")
+  check(not menuItem("undo").isEnabled, "undo disabled on a fresh buffer")
+  check(not menuItem("redo").isEnabled, "redo disabled on a fresh buffer")
+  check(not menuItem("cut").isEnabled, "cut disabled without selection")
+  check(not menuItem("copy").isEnabled, "copy disabled without selection")
+  check(not menuItem("selectAll").isEnabled, "selectAll disabled on empty buffer")
+  check(not menuItem("findSelection").isEnabled,
+        "find selection disabled without selection")
+  check(not menuItem("goToDefinition").isEnabled,
+        "go to definition disabled without an LSP server")
+  check(menuItem("toggleComment").isEnabled,
+        "toggle comment enabled on an editable buffer")
+  app.contextMenu.hideAll()
+
+  discard app.handleEditorInput(app.activePaneId, textEvent("x"), editorLayout, true)
+  openEditorMenu()
+  check(menuItem("undo").isEnabled, "undo enabled after an edit")
+  check(menuItem("selectAll").isEnabled, "selectAll enabled when buffer has text")
+  check(not menuItem("cut").isEnabled, "cut still disabled without selection")
+  app.contextMenu.hideAll()
+
+  app.commands.exec("edit.selectAll")
+  check(app.buffers[idx].ed.hasSelection(), "edit.selectAll command selects the buffer")
+  openEditorMenu()
+  check(menuItem("cut").isEnabled, "cut enabled with selection")
+  check(menuItem("copy").isEnabled, "copy enabled with selection")
+  check(menuItem("findSelection").isEnabled, "find selection enabled with selection")
+  menuItem("toggleComment").action()
+  check(app.buffers[idx].ed.fullText() == "# x",
+        "toggle comment menu item runs the same command as Ctrl+/, got: " &
+        app.buffers[idx].ed.fullText())
+  openEditorMenu()
+  check(menuItem("undo").isEnabled, "undo enabled after menu action")
+  menuItem("undo").action()
+  check(app.buffers[idx].ed.fullText() == "x",
+        "undo menu item reverts the comment")
+  openEditorMenu()
+  check(menuItem("redo").isEnabled, "redo enabled after undo")
+  menuItem("redo").action()
+  check(app.buffers[idx].ed.fullText() == "# x", "redo menu item reapplies the comment")
+  app.contextMenu.hideAll()
+
 # --- shortcut bindings actually dispatch -----------------------------------
 block:
   check(app.commands.keybindings.getOrDefault(({CtrlPressed}, KeyG)) == "navigate.gotoLine",
@@ -388,6 +485,10 @@ block:
         "F2 bound to rename symbol")
   check(app.commands.keybindings.getOrDefault(({ShiftPressed}, KeyF12)) ==
           "editor.findReferences", "Shift+F12 bound to find references")
+  check(app.commands.keybindings.getOrDefault(({}, KeyF12)) ==
+          "editor.gotoDefinition", "F12 bound to go to definition")
+  check(app.commands.keybindings.getOrDefault(({CtrlPressed}, KeyA)) ==
+          "edit.selectAll", "Ctrl+A bound to select all")
   if app.commandPalette != nil:
     for cmd in app.commandPalette.commands:
       if cmd.id == "workbench.gotoSymbol" or cmd.id == "workbench.gotoSymbolInWorkspace":

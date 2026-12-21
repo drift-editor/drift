@@ -149,6 +149,10 @@ template registerPaletteCommands*(app: untyped): untyped =
     proc() =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.buffers[app.currentBuffer].ed.selectLine())
+  app.commandPalette.registerCommand("edit.selectAll", "Select All", "Select all text in the current buffer", ccEdit, "Ctrl+A",
+    proc() =
+      if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+        app.buffers[app.currentBuffer].ed.selectAll())
   app.commandPalette.registerCommand("edit.duplicateSelection", "Duplicate Selection", "Duplicate selection or current line", ccEdit, "Ctrl+D",
     proc() =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
@@ -398,6 +402,9 @@ template registerPaletteCommands*(app: untyped): untyped =
 
   app.commandPalette.registerCommand("editor.findReferences", "Find References", "Find all references to the symbol under the cursor via LSP", ccEdit, "Shift+F12",
     proc() = app.findReferences())
+
+  app.commandPalette.registerCommand("editor.gotoDefinition", "Go to Definition", "Jump to the definition of the symbol under the cursor via LSP", ccEdit, "F12",
+    proc() = app.gotoDefinition())
 
   app.commandPalette.registerCommand("workbench.gotoSymbol", "Go to Symbol in File", "List and jump to symbols in the current file via LSP", ccView, "",
     proc() =
