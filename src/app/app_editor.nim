@@ -169,24 +169,17 @@ proc renderEditorPane*(app: App; paneEntry: PaneLayoutEntry;
     if ed[].changed:
       app.buffers[idx].lastEditTick = getTicks()
 
+    let hasScrollBar = ed[].span > 0 and ed[].span.Natural <= app.bufferLines[idx].len
     let sticky = computeStickyLines(app.bufferLines[idx], ed[].firstLine, 5)
     if sticky.len > 0:
-      let lineH = fontLineSkip(app.font)
       let gutterW = if ed[].showLineNumbers: ed[].spaceForLines() else: 0
-      let stickyBg = currentTheme.getColor(tcBackground)
-      let stickyBorder = currentTheme.getColor(tcBorder)
-      let lineNumC = currentTheme.getColor(tcTextSecondary)
-      for i, sl in sticky:
-        let y = bounds.y + i * lineH
-        let textX = bounds.x + gutterW + 4
-        fillRect(rect(bounds.x, y, bounds.w, lineH), stickyBg)
-        fillRect(rect(bounds.x, y + lineH - 1, bounds.w, 1), stickyBorder)
-        if ed[].showLineNumbers:
-          discard drawText(app.font, bounds.x + 2, y + 2, $(sl.line + 1), lineNumC, color(0, 0, 0, 0))
-        let textColor = currentTheme.getColor(tcText)
-        drawHighlightedLine(app.font, textX, y + 2, sl.text, ed[].theme, textColor)
-
-    let hasScrollBar = ed[].span > 0 and ed[].span.Natural <= app.bufferLines[idx].len
+      let rightInset = 4 + (if hasScrollBar: ScrollBarWidth else: 0)
+      drawStickyScroll(app.font, bounds, gutterW, rightInset,
+                       ed[].showLineNumbers, sticky,
+                       currentTheme.getColor(tcTextSecondary),
+                       currentTheme.getColor(tcText),
+                       currentTheme.getColor(tcBackground),
+                       currentTheme.getColor(tcBorder))
     if hasScrollBar and app.lastDiffLines[idx].len > 0:
       let trackX = bounds.x + bounds.w - ScrollBarWidth
       let trackH = bounds.h.float
