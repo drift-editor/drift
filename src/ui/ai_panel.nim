@@ -1,7 +1,7 @@
 ## AI Chat Panel
 ## Right-side panel for AI conversations
 
-import std/[strutils, unicode]
+import std/strutils
 import uirelays
 import uirelays/screen
 import uirelays/input
@@ -10,43 +10,57 @@ import ../utils/md_segments
 
 const
   HeaderHeight = 32
-  InputHeight = 96
+  InputHeight* = 96        ## Base composer area height (fits two lines).
+  MaxInputHeight* = 240    ## Composer grows up to this height, then scrolls.
   ToolbarHeight = 24
+  InputPaddingX = 8
+  InputPaddingY = 8
+  InputChrome = ToolbarHeight + 12 + InputPaddingY * 2
+  MinInnerHeight = InputHeight - InputChrome
+  SendButtonSize = 24
+  SendButtonInset = 4
+  InputRightGutter = 32    ## Keeps wrapped text clear of the send button.
+  InputScrollStep = 3      ## Visual lines moved per wheel notch.
   MessagePadding = 8
   MessageGap = 4
   ModelButtonWidth = 112
   VariantsButtonWidth = 58
   MaxMessages = 200        ## Cap stored messages to bound memory growth.
   MaxInputLen = 8000       ## Cap input text to prevent pathological input.
+  InputUndoLimit = 100     ## Cap composer undo history.
+  InputUndoCoalesceMs = 700
   StreamingAnimFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
-proc runeByteOffsets(s: string): seq[int] =
-  ## Return the byte offset of every rune boundary, starting with 0 and ending with s.len.
-  result.add(0)
-  var off = 0
-  for r in s.toRunes():
-    off += ($r).len
-    result.add(off)
+proc runeLenAt(s: string, pos: int): int =
+  ## Byte length of the UTF-8 rune starting at pos.
+  if pos < 0 or pos >= s.len:
+    return 0
+  let b = ord(s[pos])
+  if b < 0x80: 1
+  elif (b and 0xE0) == 0xC0: 2
+  elif (b and 0xF0) == 0xE0: 3
+  elif (b and 0xF8) == 0xF0: 4
+  else: 1
 
 proc prevRuneBoundary(s: string, bytePos: int): int =
   ## Return the byte index of the rune boundary immediately before bytePos.
   if bytePos <= 0:
     return 0
-  let offsets = runeByteOffsets(s)
-  for i in countdown(offsets.len - 2, 0):
-    if offsets[i] < bytePos:
-      return offsets[i]
-  return 0
+  if bytePos >= s.len:
+    var i = s.len - 1
+    while i > 0 and (ord(s[i]) and 0xC0) == 0x80: dec i
+    return i
+  var i = bytePos - 1
+  while i > 0 and (ord(s[i]) and 0xC0) == 0x80: dec i
+  i
 
 proc nextRuneBoundary(s: string, bytePos: int): int =
   ## Return the byte index immediately after the rune at bytePos.
   if bytePos >= s.len:
     return s.len
-  let offsets = runeByteOffsets(s)
-  for off in offsets:
-    if off > bytePos:
-      return off
-  return s.len
+  if bytePos < 0:
+    return 0
+  min(s.len, bytePos + max(1, runeLenAt(s, bytePos)))
 
 type
   ChatMessage* = object
@@ -77,6 +91,23 @@ type
     lines: seq[MdLine]
     thinkingLines: seq[string]
     messageIndex: int
+
+  VisualLine* = object
+    ## One rendered visual line of the composer and the byte range of the
+    ## source text it displays. Bytes in the gap between lines (wrapping space
+    ## or newline) are not rendered.
+    text*: string
+    startByte*: int
+    endByte*: int
+
+  TextLayout* = object
+    lines*: seq[VisualLine]
+
+  InputSnapshot = object
+    text: string
+    cursorPos: int
+    selectionStart: int
+    selectionEnd: int
 
   AIPanel* = ref object
     messages*: seq[ChatMessage]
@@ -111,6 +142,23 @@ type
     planMode*: bool
     userScrolledUp*: bool
     rightClickedMessageIndex*: int
+    # Composer layout / editing state
+    composerHeight*: int         ## Current composer area height (grows with content).
+    inputScrollTop*: int         ## First visible visual line when the composer scrolls.
+    inputLayout*: TextLayout
+    layoutFont: Font
+    layoutWidth: int
+    layoutText: string
+    layoutValid: bool
+    lastLineHeight: int
+    mouseSelecting: bool
+    mouseSelAnchor: int
+    desiredCaretX: int
+    hasDesiredCaretX: bool
+    undoStack: seq[InputSnapshot]
+    redoStack: seq[InputSnapshot]
+    lastEditCoalesce: bool
+    lastEditTick: int
     # Cached bubble layouts to avoid recomputing every frame
     cachedBubbles: seq[BubbleLayout]
     cachedBoundsW: int
@@ -154,6 +202,22 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     reasoningEffort: "high",
     userScrolledUp: false,
     rightClickedMessageIndex: -1,
+    composerHeight: InputHeight,
+    inputScrollTop: 0,
+    inputLayout: TextLayout(lines: @[]),
+    layoutFont: Font(0),
+    layoutWidth: 0,
+    layoutText: "",
+    layoutValid: false,
+    lastLineHeight: 16,
+    mouseSelecting: false,
+    mouseSelAnchor: 0,
+    desiredCaretX: 0,
+    hasDesiredCaretX: false,
+    undoStack: @[],
+    redoStack: @[],
+    lastEditCoalesce: false,
+    lastEditTick: 0,
     cachedBubbles: @[],
     cachedBoundsW: 0,
     cachedContentHeight: 0,
@@ -161,6 +225,373 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     cachedBgColor: color(0, 0, 0, 0),
     cachedBubblesValid: false
   )
+
+# ---------------------------------------------------------------------------
+# Composer text layout
+# ---------------------------------------------------------------------------
+
+proc layoutParagraph(text: string; paraStart, paraEnd: int; font: Font; maxW: int;
+                     lines: var seq[VisualLine]) =
+  ## Wrap one paragraph (no newline inside) into visual lines that carry byte
+  ## offsets into the source text. Wrapping spaces and newlines are left as
+  ## gaps between consecutive lines.
+  if paraStart >= paraEnd:
+    lines.add(VisualLine(text: "", startByte: paraStart, endByte: paraStart))
+    return
+  if maxW <= 0:
+    lines.add(VisualLine(text: text[paraStart ..< paraEnd],
+                         startByte: paraStart, endByte: paraEnd))
+    return
+
+  var lineStart = paraStart
+  var lineEnd = paraStart
+  var pos = paraStart
+  while pos < paraEnd:
+    if text[pos] == ' ':
+      while pos < paraEnd and text[pos] == ' ':
+        inc pos
+      lineEnd = pos
+      continue
+    let wordStart = pos
+    while pos < paraEnd and text[pos] != ' ':
+      inc pos
+    let wordEnd = pos
+
+    if lineEnd > lineStart and
+       font.measureText(text[lineStart ..< wordEnd]).w > maxW:
+      var trimEnd = lineEnd
+      while trimEnd > lineStart and text[trimEnd - 1] == ' ':
+        dec trimEnd
+      if trimEnd > lineStart:
+        lines.add(VisualLine(text: text[lineStart ..< trimEnd],
+                             startByte: lineStart, endByte: trimEnd))
+        lineStart = wordStart
+        lineEnd = wordStart
+        pos = wordStart
+        continue
+      lineStart = wordStart
+      lineEnd = wordStart
+
+    if font.measureText(text[wordStart ..< wordEnd]).w > maxW:
+      # A single word wider than the field: hard-break on rune boundaries.
+      var chunkStart = wordStart
+      var chunkEnd = wordStart
+      while chunkEnd < wordEnd:
+        let nb = nextRuneBoundary(text, chunkEnd)
+        if chunkEnd > chunkStart and
+           font.measureText(text[chunkStart ..< nb]).w > maxW:
+          lines.add(VisualLine(text: text[chunkStart ..< chunkEnd],
+                               startByte: chunkStart, endByte: chunkEnd))
+          chunkStart = chunkEnd
+        else:
+          chunkEnd = nb
+      lineStart = chunkStart
+      lineEnd = chunkEnd
+    else:
+      lineEnd = wordEnd
+
+  if lineEnd > lineStart:
+    var trimEnd = lineEnd
+    while trimEnd > lineStart and text[trimEnd - 1] == ' ':
+      dec trimEnd
+    if trimEnd > lineStart:
+      lines.add(VisualLine(text: text[lineStart ..< trimEnd],
+                           startByte: lineStart, endByte: trimEnd))
+    else:
+      lines.add(VisualLine(text: "", startByte: lineStart, endByte: lineStart))
+  else:
+    lines.add(VisualLine(text: "", startByte: lineStart, endByte: lineStart))
+
+proc layoutText*(text: string, font: Font, maxW: int): TextLayout =
+  ## Lay out composer text into visual lines with byte ranges. This is the
+  ## single source of truth for rendering, caret placement, selection spans and
+  ## mouse hit-testing.
+  if text.len == 0:
+    result.lines = @[VisualLine(text: "", startByte: 0, endByte: 0)]
+    return
+  var paraStart = 0
+  for i in 0 .. text.len:
+    if i == text.len or text[i] == '\n':
+      layoutParagraph(text, paraStart, i, font, maxW, result.lines)
+      paraStart = i + 1
+
+proc caretLocation(layout: TextLayout, bytePos: int): tuple[line, rel: int] =
+  ## Map a byte offset to its visual line and byte offset within that line's
+  ## rendered text. Offsets inside a wrap gap snap to the previous line's end;
+  ## a boundary shared by two lines (hard-broken word) belongs to the next line.
+  if layout.lines.len == 0:
+    return (0, 0)
+  for i, line in layout.lines:
+    if bytePos < line.startByte:
+      if i > 0:
+        return (i - 1, layout.lines[i - 1].text.len)
+      return (i, 0)
+    if bytePos < line.endByte:
+      return (i, bytePos - line.startByte)
+    if bytePos == line.endByte:
+      if i + 1 < layout.lines.len and
+         layout.lines[i + 1].startByte == line.endByte:
+        return (i + 1, 0)
+      return (i, line.text.len)
+  let last = layout.lines.len - 1
+  (last, layout.lines[last].text.len)
+
+proc normalizeCaretRight(layout: TextLayout, pos: int): int =
+  ## Snap a position in a wrap gap forward to the next visual line start.
+  for line in layout.lines:
+    if pos <= line.endByte:
+      if pos < line.startByte:
+        return line.startByte
+      return pos
+  pos
+
+proc normalizeCaretLeft(layout: TextLayout, pos: int): int =
+  ## Snap a position in a wrap gap back to the previous visual line end.
+  if layout.lines.len == 0:
+    return pos
+  for i, line in layout.lines:
+    if pos <= line.endByte:
+      if pos < line.startByte:
+        if i > 0:
+          return layout.lines[i - 1].endByte
+        return line.startByte
+      return pos
+  pos
+
+proc caretVisualPos*(layout: TextLayout, bytePos: int, font: Font): tuple[line, x: int] =
+  ## Visual line index and pixel x offset of a text byte position.
+  if layout.lines.len == 0:
+    return (0, 0)
+  let loc = caretLocation(layout, bytePos)
+  let lineText = layout.lines[loc.line].text
+  let rel = clamp(loc.rel, 0, lineText.len)
+  (loc.line, font.measureText(lineText[0 ..< rel]).w)
+
+proc byteOffsetAtX(lineText: string, font: Font, x: int): int =
+  ## Byte offset within a visual line whose caret position is closest to x.
+  if x <= 0 or lineText.len == 0:
+    return 0
+  var bestPos = 0
+  var bestDist = abs(x)
+  var off = 0
+  while off < lineText.len:
+    let nb = nextRuneBoundary(lineText, off)
+    let w = font.measureText(lineText[0 ..< nb]).w
+    let d = abs(w - x)
+    if d < bestDist:
+      bestDist = d
+      bestPos = nb
+    off = nb
+  bestPos
+
+proc posFromPoint*(layout: TextLayout, font: Font, x, y, lineHeight, scrollTop: int): int =
+  ## Byte position in the source text for a point relative to the text origin.
+  if layout.lines.len == 0:
+    return 0
+  let lh = max(1, lineHeight)
+  let lineIdx = clamp(scrollTop + (if y < 0: 0 else: y div lh),
+                      0, layout.lines.len - 1)
+  let line = layout.lines[lineIdx]
+  line.startByte + byteOffsetAtX(line.text, font, x)
+
+proc selectionSpans*(layout: TextLayout, selStart, selEnd: int, font: Font):
+    seq[tuple[line, x, w: int]] =
+  ## Per-visual-line highlight spans for the selected byte range.
+  if selStart >= selEnd:
+    return
+  for i, line in layout.lines:
+    if selStart <= line.endByte and selEnd > line.startByte:
+      let s = max(selStart, line.startByte)
+      let e = min(selEnd, line.endByte)
+      let relS = clamp(s - line.startByte, 0, line.text.len)
+      let relE = clamp(e - line.startByte, 0, line.text.len)
+      let x0 = font.measureText(line.text[0 ..< relS]).w
+      let x1 = font.measureText(line.text[0 ..< relE]).w
+      if x1 > x0 or (selStart <= line.startByte and selEnd > line.endByte):
+        result.add((i, x0, max(0, x1 - x0)))
+
+proc isWordByte(c: char): bool {.inline.} =
+  c in {'a'..'z', 'A'..'Z', '0'..'9', '_'} or ord(c) >= 0x80
+
+proc wordBoundsAt*(text: string, pos: int): tuple[startByte, endByte: int] =
+  ## Word (or whitespace/punctuation run) around pos for double-click selection.
+  if text.len == 0:
+    return (0, 0)
+  var p = clamp(pos, 0, text.len)
+  if p >= text.len:
+    p = prevRuneBoundary(text, text.len)
+  if p > 0 and p < text.len and text[p] == ' ':
+    # A caret at the trailing edge of a word still selects that word.
+    let prev = prevRuneBoundary(text, p)
+    if prev < p and isWordByte(text[prev]):
+      p = prev
+  if p >= text.len:
+    return (text.len, text.len)
+  let c = text[p]
+  proc sameClass(a, b: char): bool =
+    if a == ' ' and b == ' ': true
+    elif a == '\n' and b == '\n': true
+    elif a in {' ', '\n'} or b in {' ', '\n'}: false
+    else: isWordByte(a) == isWordByte(b)
+  var start = p
+  while start > 0:
+    let prev = prevRuneBoundary(text, start)
+    if prev >= start or not sameClass(c, text[prev]):
+      break
+    start = prev
+  var stop = p
+  while stop < text.len:
+    let nb = nextRuneBoundary(text, stop)
+    if nb <= stop or not sameClass(c, text[stop]):
+      break
+    stop = nb
+  (start, stop)
+
+proc paragraphBoundsAt(text: string, pos: int): tuple[startByte, endByte: int] =
+  let p = clamp(pos, 0, text.len)
+  var s = p
+  while s > 0 and text[s - 1] != '\n': dec s
+  var e = p
+  while e < text.len and text[e] != '\n': inc e
+  (s, e)
+
+# ---------------------------------------------------------------------------
+# Composer geometry
+# ---------------------------------------------------------------------------
+
+proc inputAreaBounds*(panel: AIPanel, bounds: Rect): Rect =
+  rect(bounds.x, bounds.y + bounds.h - panel.composerHeight,
+       bounds.w, panel.composerHeight)
+
+proc inputFieldBounds*(panel: AIPanel, bounds: Rect): Rect =
+  let area = panel.inputAreaBounds(bounds)
+  rect(area.x + MessagePadding, area.y + ToolbarHeight + 6,
+       max(0, bounds.w - MessagePadding * 2),
+       max(0, area.h - ToolbarHeight - 12))
+
+proc messagesAreaBounds*(panel: AIPanel, bounds: Rect): Rect =
+  rect(bounds.x, bounds.y + HeaderHeight, bounds.w,
+       max(0, bounds.h - HeaderHeight - panel.composerHeight))
+
+proc sendButtonBounds(field: Rect): Rect =
+  rect(field.x + field.w - SendButtonSize - SendButtonInset,
+       field.y + field.h - SendButtonSize - SendButtonInset,
+       SendButtonSize, SendButtonSize)
+
+proc composerTextWidth(field: Rect): int =
+  max(0, field.w - InputPaddingX * 2 - InputRightGutter)
+
+proc visibleInputLines(panel: AIPanel): int =
+  let lineH = max(1, panel.lastLineHeight)
+  let innerH = max(0, panel.composerHeight - InputChrome)
+  max(1, innerH div lineH)
+
+proc ensureCaretVisible(panel: AIPanel) =
+  let visible = panel.visibleInputLines()
+  let (line, _) = caretLocation(panel.inputLayout, panel.cursorPos)
+  if line < panel.inputScrollTop:
+    panel.inputScrollTop = line
+  elif line >= panel.inputScrollTop + visible:
+    panel.inputScrollTop = line - visible + 1
+  let maxTop = max(0, panel.inputLayout.lines.len - visible)
+  panel.inputScrollTop = clamp(panel.inputScrollTop, 0, maxTop)
+
+proc refreshInputLayout(panel: AIPanel, font: Font, maxW: int) =
+  let lineH = max(1, font.getFontMetrics().lineHeight)
+  var rebuilt = false
+  if not panel.layoutValid or panel.layoutFont != font or
+     panel.layoutWidth != maxW or panel.layoutText != panel.inputText:
+    panel.inputLayout = layoutText(panel.inputText, font, maxW)
+    panel.layoutFont = font
+    panel.layoutWidth = maxW
+    panel.layoutText = panel.inputText
+    panel.layoutValid = true
+    panel.hasDesiredCaretX = false
+    rebuilt = true
+  panel.lastLineHeight = lineH
+  let lineCount = max(1, panel.inputLayout.lines.len)
+  let needed = InputChrome + max(MinInnerHeight, lineCount * lineH)
+  panel.composerHeight = clamp(needed, InputHeight, MaxInputHeight)
+  let visible = panel.visibleInputLines()
+  let maxTop = max(0, lineCount - visible)
+  panel.inputScrollTop = clamp(panel.inputScrollTop, 0, maxTop)
+  if rebuilt:
+    panel.ensureCaretVisible()
+
+proc ensureInputLayout(panel: AIPanel) =
+  panel.refreshInputLayout(panel.layoutFont, panel.layoutWidth)
+
+proc resetInputBlink(panel: AIPanel) =
+  panel.cursorVisible = true
+  panel.lastBlinkTick = getTicks()
+
+proc inputEdited(panel: AIPanel) =
+  ## Re-layout after an edit and keep the caret in view.
+  panel.ensureInputLayout()
+  panel.ensureCaretVisible()
+  panel.hasDesiredCaretX = false
+
+# ---------------------------------------------------------------------------
+# Composer undo / redo
+# ---------------------------------------------------------------------------
+
+proc inputSnapshot(panel: AIPanel): InputSnapshot =
+  InputSnapshot(text: panel.inputText, cursorPos: panel.cursorPos,
+                selectionStart: panel.selectionStart,
+                selectionEnd: panel.selectionEnd)
+
+proc applyInputSnapshot(panel: AIPanel, snap: InputSnapshot) =
+  panel.inputText = snap.text
+  panel.cursorPos = clamp(snap.cursorPos, 0, snap.text.len)
+  panel.selectionStart = clamp(snap.selectionStart, 0, snap.text.len)
+  panel.selectionEnd = clamp(snap.selectionEnd, 0, snap.text.len)
+  panel.resetInputBlink()
+  panel.inputEdited()
+
+proc pushUndo(panel: AIPanel, coalesce: bool) =
+  let now = getTicks()
+  if coalesce and panel.lastEditCoalesce and panel.undoStack.len > 0 and
+     now - panel.lastEditTick < InputUndoCoalesceMs:
+    panel.lastEditTick = now
+    panel.redoStack.setLen(0)
+    return
+  panel.undoStack.add(panel.inputSnapshot())
+  if panel.undoStack.len > InputUndoLimit:
+    panel.undoStack.delete(0)
+  panel.redoStack.setLen(0)
+  panel.lastEditCoalesce = coalesce
+  panel.lastEditTick = now
+
+proc undoInput(panel: AIPanel): bool =
+  if panel.undoStack.len == 0:
+    return false
+  let cur = panel.inputSnapshot()
+  let snap = panel.undoStack.pop()
+  panel.redoStack.add(cur)
+  panel.applyInputSnapshot(snap)
+  panel.lastEditCoalesce = false
+  true
+
+proc redoInput(panel: AIPanel): bool =
+  if panel.redoStack.len == 0:
+    return false
+  let cur = panel.inputSnapshot()
+  let snap = panel.redoStack.pop()
+  panel.undoStack.add(cur)
+  panel.applyInputSnapshot(snap)
+  panel.lastEditCoalesce = false
+  true
+
+proc resetInputEditingState(panel: AIPanel) =
+  panel.undoStack.setLen(0)
+  panel.redoStack.setLen(0)
+  panel.lastEditCoalesce = false
+  panel.inputScrollTop = 0
+  panel.mouseSelecting = false
+  panel.hasDesiredCaretX = false
+  panel.layoutValid = false
+  panel.ensureInputLayout()
+  panel.ensureCaretVisible()
 
 proc sendCurrentMessage*(panel: AIPanel) =
   let text = panel.inputText.strip()
@@ -176,6 +607,7 @@ proc sendCurrentMessage*(panel: AIPanel) =
   panel.selectionEnd = 0
   panel.cursorVisible = true
   panel.lastBlinkTick = getTicks()
+  panel.resetInputEditingState()
   # Only auto-scroll to the new message if the user is already near the bottom.
   # If they scrolled up to read history, keep their position.
   if not panel.userScrolledUp:
@@ -195,6 +627,7 @@ proc clearChat*(panel: AIPanel) =
   panel.selectionEnd = 0
   panel.userScrolledUp = false
   panel.rightClickedMessageIndex = -1
+  panel.resetInputEditingState()
 
 proc appendText*(panel: AIPanel, chunk: string) =
   panel.isStreaming = true
@@ -376,115 +809,158 @@ proc wrapMdSegments(segments: seq[MdSegment], font: Font, maxW: int): seq[MdLine
   flushLine()
   result = lines
 
-proc selectionVisualSpans(text: string, selStart: int, selEnd: int, font: Font, maxW: int): seq[tuple[line: int, x: int, w: int]] =
-  ## Compute wrapped-line spans that make up the selected text range.
-  ## Returns a per-visual-line (lineIndex, xOffset, width) tuple sequence.
-  if selStart >= selEnd:
-    return
-  var charIdx = 0
-  var lineIdx = 0
-  for rawLine in text.split('\n'):
-    var currentLine = ""
-    let words = rawLine.split(' ')
-    for word in words:
-      let spacePrefix = if currentLine.len > 0: " " else: ""
-      let test = currentLine & spacePrefix & word
-      if font.measureText(test).w > maxW and currentLine.len > 0:
-        let lineStart = charIdx
-        let lineEnd = charIdx + currentLine.len
-        if selStart < lineEnd and selEnd > lineStart:
-          let s = max(selStart, lineStart)
-          let e = min(selEnd, lineEnd)
-          let x0 = font.measureText(currentLine[0 ..< s - lineStart]).w
-          let x1 = font.measureText(currentLine[0 ..< e - lineStart]).w
-          result.add((lineIdx, x0, x1 - x0))
-        charIdx += currentLine.len
-        if charIdx < text.len and text[charIdx] == ' ':
-          charIdx += 1
-        lineIdx += 1
-        currentLine = word
-      else:
-        currentLine = test
-    # End of raw line
-    let lineStart = charIdx
-    let lineEnd = charIdx + currentLine.len
-    if selStart < lineEnd and selEnd > lineStart:
-      let s = max(selStart, lineStart)
-      let e = min(selEnd, lineEnd)
-      let x0 = font.measureText(currentLine[0 ..< s - lineStart]).w
-      let x1 = font.measureText(currentLine[0 ..< e - lineStart]).w
-      result.add((lineIdx, x0, x1 - x0))
-    charIdx += currentLine.len
-    if charIdx < text.len and text[charIdx] == '\n':
-      charIdx += 1
-    lineIdx += 1
-  # Selection may extend past the last wrapped word; if so, fill out to the end of
-  # the final visual line.
-  let allLines = wrapTextToWidth(text, font, maxW)
-  if charIdx < selEnd and allLines.len > 0:
-    let last = allLines[^1]
-    let x0 = if selStart > charIdx: font.measureText(last[0 ..< selStart - charIdx]).w else: 0
-    result.add((allLines.len - 1, x0, font.measureText(last[x0 div 1 .. last.len - 1]).w))
+proc replaceSelection(panel: AIPanel, text: string, coalesce: bool = false) =
+  pushUndo(panel, coalesce)
+  if panel.selectionStart < panel.selectionEnd:
+    panel.inputText = panel.inputText[0..<panel.selectionStart] & text &
+                      panel.inputText[panel.selectionEnd..^1]
+    panel.cursorPos = panel.selectionStart + text.len
+  else:
+    if panel.cursorPos < panel.inputText.len:
+      panel.inputText = panel.inputText[0..<panel.cursorPos] & text &
+                        panel.inputText[panel.cursorPos..^1]
+    else:
+      panel.inputText.add(text)
+    panel.cursorPos = panel.cursorPos + text.len
+  panel.selectionStart = panel.cursorPos
+  panel.selectionEnd = panel.cursorPos
+  panel.resetInputBlink()
+  panel.inputEdited()
 
-proc cursorVisualPos(text: string, cursorPos: int, font: Font, maxW: int): tuple[line: int, x: int] =
-  ## Compute which wrapped line the cursor is on and its x offset.
-  if cursorPos <= 0:
-    return (0, 0)
-  var charIdx = 0
-  var lineIdx = 0
-  for rawLine in text.split('\n'):
-    var currentLine = ""
-    let words = rawLine.split(' ')
-    for word in words:
-      let spacePrefix = if currentLine.len > 0: " " else: ""
-      let test = currentLine & spacePrefix & word
-      if font.measureText(test).w > maxW and currentLine.len > 0:
-        let lineStart = charIdx
-        let lineEnd = charIdx + currentLine.len
-        if cursorPos >= lineStart and cursorPos <= lineEnd:
-          let offsetInLine = cursorPos - lineStart
-          if offsetInLine <= 0 or offsetInLine > currentLine.len:
-            return (lineIdx, 0)
-          return (lineIdx, font.measureText(currentLine[0..<offsetInLine]).w)
-        charIdx += currentLine.len
-        if charIdx < text.len and text[charIdx] == ' ':
-          charIdx += 1
-        lineIdx += 1
-        currentLine = word
-      else:
-        currentLine = test
-    # End of raw line
-    let lineStart = charIdx
-    let lineEnd = charIdx + currentLine.len
-    if cursorPos >= lineStart and cursorPos <= lineEnd:
-      let offsetInLine = cursorPos - lineStart
-      if offsetInLine <= 0 or offsetInLine > currentLine.len:
-        return (lineIdx, 0)
-      return (lineIdx, font.measureText(currentLine[0..<offsetInLine]).w)
-    charIdx += currentLine.len
-    if charIdx < text.len and text[charIdx] == '\n':
-      charIdx += 1
-    lineIdx += 1
-  # Cursor at end
-  let allLines = wrapTextToWidth(text, font, maxW)
-  let lastLine = if allLines.len > 0: allLines[^1] else: ""
-  return (max(0, allLines.len - 1), font.measureText(lastLine).w)
+proc selectionAnchor(panel: AIPanel): int =
+  if panel.selectionStart < panel.selectionEnd:
+    if panel.cursorPos <= panel.selectionStart: panel.selectionEnd
+    else: panel.selectionStart
+  else:
+    panel.cursorPos
+
+proc setCaretPosition(panel: AIPanel, pos: int, extendSelection: bool = false) =
+  let target = clamp(pos, 0, panel.inputText.len)
+  if extendSelection:
+    let anchor = panel.selectionAnchor()
+    panel.selectionStart = min(anchor, target)
+    panel.selectionEnd = max(anchor, target)
+    panel.cursorPos = target
+  else:
+    panel.cursorPos = target
+    panel.selectionStart = target
+    panel.selectionEnd = target
+  panel.hasDesiredCaretX = false
+  panel.lastEditCoalesce = false
+  panel.resetInputBlink()
+  panel.ensureCaretVisible()
+
+proc hasInputSelection*(panel: AIPanel): bool =
+  panel.selectionStart < panel.selectionEnd
+
+proc selectAllInput*(panel: AIPanel) =
+  panel.selectionStart = 0
+  panel.selectionEnd = panel.inputText.len
+  panel.cursorPos = panel.inputText.len
+  panel.lastEditCoalesce = false
+  panel.hasDesiredCaretX = false
+  panel.resetInputBlink()
+
+proc deleteInputSelection(panel: AIPanel, coalesce: bool = false): bool =
+  if panel.selectionStart >= panel.selectionEnd:
+    return false
+  pushUndo(panel, coalesce)
+  let startPos = panel.selectionStart
+  panel.inputText = panel.inputText[0..<panel.selectionStart] &
+                    panel.inputText[panel.selectionEnd..^1]
+  panel.cursorPos = startPos
+  panel.selectionStart = startPos
+  panel.selectionEnd = startPos
+  panel.lastEditCoalesce = false
+  panel.resetInputBlink()
+  panel.inputEdited()
+  true
+
+proc copyInputSelection*(panel: AIPanel): bool =
+  if panel.selectionStart >= panel.selectionEnd:
+    return false
+  putClipboardText(panel.inputText[panel.selectionStart ..< panel.selectionEnd])
+  true
+
+proc cutInputSelection*(panel: AIPanel): bool =
+  if not panel.copyInputSelection():
+    return false
+  discard panel.deleteInputSelection(coalesce = false)
+  true
+
+proc cleanClipboardText(text: string): string =
+  result = text
+  while result.len > 0 and result[^1] == '\0':
+    result.setLen(result.len - 1)
+  result = result.replace("\r\n", "\n").replace("\r", "\n")
+
+proc pasteInputFromClipboard*(panel: AIPanel): bool =
+  var cleanText = cleanClipboardText(getClipboardText())
+  if cleanText.len == 0:
+    return false
+  let selectedLen = max(0, panel.selectionEnd - panel.selectionStart)
+  let room = MaxInputLen - (panel.inputText.len - selectedLen)
+  if room <= 0:
+    return false
+  if cleanText.len > room:
+    var cut = room
+    while cut > 0 and cut < cleanText.len and
+          (ord(cleanText[cut]) and 0xC0) == 0x80:
+      dec cut
+    cleanText = cleanText[0 ..< cut]
+  if cleanText.len == 0:
+    return false
+  panel.replaceSelection(cleanText, coalesce = false)
+  true
+
+proc wordBoundaryLeft(text: string, pos: int): int =
+  ## Move left over one word: first skip spaces, then skip word characters.
+  var p = clamp(pos, 0, text.len)
+  while p > 0 and text[prevRuneBoundary(text, p)] in {' ', '\n'}:
+    p = prevRuneBoundary(text, p)
+  while p > 0:
+    let prev = prevRuneBoundary(text, p)
+    if text[prev] in {' ', '\n'}:
+      break
+    p = prev
+  p
+
+proc wordBoundaryRight(text: string, pos: int): int =
+  ## Move right over one word: first skip spaces, then skip word characters.
+  var p = clamp(pos, 0, text.len)
+  while p < text.len:
+    let nb = nextRuneBoundary(text, p)
+    if text[p] notin {' ', '\n'}:
+      break
+    p = nb
+  while p < text.len:
+    let nb = nextRuneBoundary(text, p)
+    if text[p] in {' ', '\n'}:
+      break
+    p = nb
+  p
+
+proc cancelMouseSelection*(panel: AIPanel) =
+  panel.mouseSelecting = false
+
+proc isSelectingWithMouse*(panel: AIPanel): bool =
+  panel.mouseSelecting
 
 proc handleKey*(panel: AIPanel, e: Event): bool =
   if e.kind != KeyDownEvent:
     return false
+  panel.ensureInputLayout()
+  let cmdMod = CtrlPressed in e.mods or GuiPressed in e.mods
+  let shift = ShiftPressed in e.mods
+  let alt = AltPressed in e.mods
+  let wordMod = CtrlPressed in e.mods or AltPressed in e.mods
 
   case e.key
   of KeyEnter:
-    if ShiftPressed in e.mods:
-      # Insert newline at cursor position
-      if panel.cursorPos < panel.inputText.len:
-        panel.inputText = panel.inputText[0..<panel.cursorPos] & "\n" & panel.inputText[panel.cursorPos..^1]
-      else:
-        panel.inputText.add("\n")
-      inc panel.cursorPos
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if shift:
+      if panel.inputText.len >= MaxInputLen:
+        return true
+      panel.replaceSelection("\n", coalesce = false)
       return true
     else:
       panel.sendCurrentMessage()
@@ -492,153 +968,194 @@ proc handleKey*(panel: AIPanel, e: Event): bool =
   of KeyEsc:
     if panel.focused:
       panel.focused = false
+      panel.mouseSelecting = false
       return true
     return false
   of KeyA:
-    let selectMod = when defined(macosx): GuiPressed else: CtrlPressed
-    if selectMod in e.mods:
-      panel.selectionStart = 0
-      panel.selectionEnd = panel.inputText.len
-      panel.cursorPos = panel.inputText.len
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if cmdMod and not alt and not shift:
+      panel.selectAllInput()
       return true
+    return false
+  of KeyZ:
+    if cmdMod and not alt:
+      if shift:
+        discard panel.redoInput()
+      else:
+        discard panel.undoInput()
+      return true
+    return false
+  of KeyY:
+    if cmdMod and not alt:
+      discard panel.redoInput()
+      return true
+    return false
   of KeyBackspace:
-    if panel.selectionStart < panel.selectionEnd:
-      panel.inputText = panel.inputText[0..<panel.selectionStart] & panel.inputText[panel.selectionEnd..^1]
-      panel.cursorPos = panel.selectionStart
-      panel.selectionStart = panel.cursorPos
-      panel.selectionEnd = panel.cursorPos
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if panel.deleteInputSelection():
+      return true
+    if wordMod and not cmdMod:
+      let startPos = wordBoundaryLeft(panel.inputText, panel.cursorPos)
+      if startPos < panel.cursorPos:
+        pushUndo(panel, coalesce = false)
+        panel.inputText = panel.inputText[0..<startPos] &
+                          panel.inputText[panel.cursorPos..^1]
+        panel.cursorPos = startPos
+        panel.selectionStart = startPos
+        panel.selectionEnd = startPos
+        panel.resetInputBlink()
+        panel.inputEdited()
       return true
     if panel.cursorPos > 0:
-      let start = prevRuneBoundary(panel.inputText, panel.cursorPos)
-      panel.inputText = panel.inputText[0..<start] & panel.inputText[panel.cursorPos..^1]
-      panel.cursorPos = start
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+      let startPos = prevRuneBoundary(panel.inputText, panel.cursorPos)
+      pushUndo(panel, coalesce = true)
+      panel.inputText = panel.inputText[0..<startPos] &
+                        panel.inputText[panel.cursorPos..^1]
+      panel.cursorPos = startPos
+      panel.selectionStart = startPos
+      panel.selectionEnd = startPos
+      panel.resetInputBlink()
+      panel.inputEdited()
       return true
+    return true
   of KeyDelete:
-    if panel.selectionStart < panel.selectionEnd:
-      panel.inputText = panel.inputText[0..<panel.selectionStart] & panel.inputText[panel.selectionEnd..^1]
-      panel.cursorPos = panel.selectionStart
-      panel.selectionStart = panel.cursorPos
-      panel.selectionEnd = panel.cursorPos
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if panel.deleteInputSelection():
+      return true
+    if wordMod and not cmdMod:
+      let endPos = wordBoundaryRight(panel.inputText, panel.cursorPos)
+      if endPos > panel.cursorPos:
+        pushUndo(panel, coalesce = false)
+        panel.inputText = panel.inputText[0..<panel.cursorPos] &
+                          panel.inputText[endPos..^1]
+        panel.resetInputBlink()
+        panel.inputEdited()
       return true
     if panel.cursorPos < panel.inputText.len:
       let endPos = nextRuneBoundary(panel.inputText, panel.cursorPos)
-      panel.inputText = panel.inputText[0..<panel.cursorPos] & panel.inputText[endPos..^1]
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+      pushUndo(panel, coalesce = true)
+      panel.inputText = panel.inputText[0..<panel.cursorPos] &
+                        panel.inputText[endPos..^1]
+      panel.resetInputBlink()
+      panel.inputEdited()
       return true
+    return true
   of KeyLeft:
-    if panel.selectionStart < panel.selectionEnd:
-      panel.cursorPos = panel.selectionStart
-      panel.selectionStart = panel.cursorPos
-      panel.selectionEnd = panel.cursorPos
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if shift:
+      var p = panel.cursorPos
+      if wordMod:
+        p = wordBoundaryLeft(panel.inputText, p)
+      elif p > 0:
+        p = prevRuneBoundary(panel.inputText, p)
+        p = normalizeCaretLeft(panel.inputLayout, p)
+      panel.setCaretPosition(p, extendSelection = true)
+      return true
+    if panel.hasInputSelection():
+      panel.setCaretPosition(panel.selectionStart)
+      return true
+    if wordMod:
+      let p = wordBoundaryLeft(panel.inputText, panel.cursorPos)
+      if p != panel.cursorPos:
+        panel.setCaretPosition(p)
+      else:
+        panel.lastEditCoalesce = false
+        panel.resetInputBlink()
       return true
     if panel.cursorPos > 0:
-      panel.cursorPos = prevRuneBoundary(panel.inputText, panel.cursorPos)
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+      var p = prevRuneBoundary(panel.inputText, panel.cursorPos)
+      p = normalizeCaretLeft(panel.inputLayout, p)
+      panel.setCaretPosition(p)
       return true
+    panel.lastEditCoalesce = false
+    return true
   of KeyRight:
-    if panel.selectionStart < panel.selectionEnd:
-      panel.cursorPos = panel.selectionEnd
-      panel.selectionStart = panel.cursorPos
-      panel.selectionEnd = panel.cursorPos
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if shift:
+      var p = panel.cursorPos
+      if wordMod:
+        p = wordBoundaryRight(panel.inputText, p)
+      elif p < panel.inputText.len:
+        p = nextRuneBoundary(panel.inputText, p)
+        p = normalizeCaretRight(panel.inputLayout, p)
+      panel.setCaretPosition(p, extendSelection = true)
+      return true
+    if panel.hasInputSelection():
+      panel.setCaretPosition(panel.selectionEnd)
+      return true
+    if wordMod:
+      let p = wordBoundaryRight(panel.inputText, panel.cursorPos)
+      if p != panel.cursorPos:
+        panel.setCaretPosition(p)
+      else:
+        panel.lastEditCoalesce = false
+        panel.resetInputBlink()
       return true
     if panel.cursorPos < panel.inputText.len:
-      panel.cursorPos = nextRuneBoundary(panel.inputText, panel.cursorPos)
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+      var p = nextRuneBoundary(panel.inputText, panel.cursorPos)
+      p = normalizeCaretRight(panel.inputLayout, p)
+      panel.setCaretPosition(p)
       return true
+    panel.lastEditCoalesce = false
+    return true
+  of KeyUp, KeyDown:
+    let (curLine, curX) = caretVisualPos(panel.inputLayout, panel.cursorPos,
+                                         panel.layoutFont)
+    let desired = if panel.hasDesiredCaretX: panel.desiredCaretX else: curX
+    var targetLine = curLine
+    if e.key == KeyUp:
+      if curLine > 0: targetLine = curLine - 1
+    else:
+      if curLine < panel.inputLayout.lines.len - 1: targetLine = curLine + 1
+    if targetLine == curLine:
+      panel.desiredCaretX = desired
+      panel.hasDesiredCaretX = true
+      return true
+    let line = panel.inputLayout.lines[targetLine]
+    let rel = byteOffsetAtX(line.text, panel.layoutFont, desired)
+    panel.setCaretPosition(line.startByte + rel, extendSelection = shift)
+    panel.desiredCaretX = desired
+    panel.hasDesiredCaretX = true
+    return true
   of KeyHome:
-    panel.cursorPos = 0
-    panel.selectionStart = 0
-    panel.selectionEnd = 0
-    panel.cursorVisible = true
-    panel.lastBlinkTick = getTicks()
+    let (curLine, _) = caretLocation(panel.inputLayout, panel.cursorPos)
+    var target = 0
+    if cmdMod or alt:
+      target = 0
+    elif curLine < panel.inputLayout.lines.len:
+      target = panel.inputLayout.lines[curLine].startByte
+    panel.setCaretPosition(target, extendSelection = shift)
     return true
   of KeyEnd:
-    panel.cursorPos = panel.inputText.len
-    panel.selectionStart = 0
-    panel.selectionEnd = 0
-    panel.cursorVisible = true
-    panel.lastBlinkTick = getTicks()
+    let (curLine, _) = caretLocation(panel.inputLayout, panel.cursorPos)
+    var target = panel.inputText.len
+    if not cmdMod and not alt:
+      if curLine < panel.inputLayout.lines.len:
+        target = panel.inputLayout.lines[curLine].endByte
+    panel.setCaretPosition(target, extendSelection = shift)
     return true
   of KeyV:
-    let pasteMod = when defined(macosx): GuiPressed else: CtrlPressed
-    if pasteMod in e.mods:
-      let text = getClipboardText()
-      if text.len > 0:
-        # Replace the clipboard text with a normalized version (strip trailing null)
-        var cleanText = text
-        # Remove trailing null characters if any
-        while cleanText.len > 0 and cleanText[^1] == '\0':
-          cleanText.setLen(cleanText.len - 1)
-        if cleanText.len > 0:
-          # Enforce input length limit
-          if panel.inputText.len + cleanText.len > MaxInputLen:
-            cleanText = cleanText[0 ..< (MaxInputLen - panel.inputText.len)]
-          if panel.cursorPos < panel.inputText.len:
-            panel.inputText = panel.inputText[0..<panel.cursorPos] & cleanText & panel.inputText[panel.cursorPos..^1]
-          else:
-            panel.inputText.add(cleanText)
-          panel.cursorPos += cleanText.len
-          panel.cursorVisible = true
-          panel.lastBlinkTick = getTicks()
-          return true
+    if cmdMod and not alt and not shift:
+      discard panel.pasteInputFromClipboard()
+      return true
     return false
   of KeyC:
-    let copyMod = when defined(macosx): GuiPressed else: CtrlPressed
-    if copyMod in e.mods and ShiftPressed in e.mods:
-      discard panel.copyLastAssistantMessage()
+    if cmdMod and not alt:
+      if shift:
+        discard panel.copyLastAssistantMessage()
+      else:
+        discard panel.copyInputSelection()
       return true
-    if copyMod in e.mods and panel.selectionStart < panel.selectionEnd:
-      putClipboardText(panel.inputText[panel.selectionStart ..< panel.selectionEnd])
-      return true
+    return false
   of KeyX:
-    let cutMod = when defined(macosx): GuiPressed else: CtrlPressed
-    if cutMod in e.mods and panel.selectionStart < panel.selectionEnd:
-      putClipboardText(panel.inputText[panel.selectionStart ..< panel.selectionEnd])
-      panel.inputText = panel.inputText[0..<panel.selectionStart] & panel.inputText[panel.selectionEnd..^1]
-      panel.cursorPos = panel.selectionStart
-      panel.selectionStart = panel.cursorPos
-      panel.selectionEnd = panel.cursorPos
-      panel.cursorVisible = true
-      panel.lastBlinkTick = getTicks()
+    if cmdMod and not alt and not shift:
+      discard panel.cutInputSelection()
       return true
+    return false
   of KeyPeriod:
-    if CtrlPressed in e.mods and panel.isStreaming:
+    if cmdMod and panel.isStreaming:
       if panel.onStop != nil:
         panel.onStop()
       return true
+    return false
   else:
     discard
   false
-
-proc replaceSelection(panel: AIPanel, text: string) =
-  if panel.selectionStart < panel.selectionEnd:
-    panel.inputText = panel.inputText[0..<panel.selectionStart] & text & panel.inputText[panel.selectionEnd..^1]
-    panel.cursorPos = panel.selectionStart + text.len
-  else:
-    if panel.cursorPos < panel.inputText.len:
-      panel.inputText = panel.inputText[0..<panel.cursorPos] & text & panel.inputText[panel.cursorPos..^1]
-    else:
-      panel.inputText.add(text)
-    panel.cursorPos = panel.cursorPos + text.len
-  panel.selectionStart = panel.cursorPos
-  panel.selectionEnd = panel.cursorPos
-  panel.cursorVisible = true
-  panel.lastBlinkTick = getTicks()
 
 proc handlePasteViaTextInput*(panel: AIPanel, text: string): bool =
   ## Handle paste from the OS clipboard, typically delivered as a TextInput event
@@ -648,16 +1165,23 @@ proc handlePasteViaTextInput*(panel: AIPanel, text: string): bool =
     return false
   if text.len == 0:
     return false
-  var cleanText = text
-  # Remove trailing null characters if any
-  while cleanText.len > 0 and cleanText[^1] == '\0':
-    cleanText.setLen(cleanText.len - 1)
+  var cleanText = cleanClipboardText(text)
   if cleanText.len == 0:
     return false
   # Enforce input length limit
-  if panel.inputText.len + cleanText.len > MaxInputLen:
-    cleanText = cleanText[0 ..< (MaxInputLen - panel.inputText.len)]
-  panel.replaceSelection(cleanText)
+  let selectedLen = max(0, panel.selectionEnd - panel.selectionStart)
+  let room = MaxInputLen - (panel.inputText.len - selectedLen)
+  if room <= 0:
+    return true
+  if cleanText.len > room:
+    var cut = room
+    while cut > 0 and cut < cleanText.len and
+          (ord(cleanText[cut]) and 0xC0) == 0x80:
+      dec cut
+    cleanText = cleanText[0 ..< cut]
+  if cleanText.len == 0:
+    return true
+  panel.replaceSelection(cleanText, coalesce = false)
   return true
 
 proc handleTextInput*(panel: AIPanel, e: Event): bool =
@@ -676,28 +1200,56 @@ proc handleTextInput*(panel: AIPanel, e: Event): bool =
 
   # Detect paste-like input: multi-character text arriving via TextInput.
   # Route through the bulk paste handler to avoid issues with newlines/large text.
+  # A single multi-byte rune (e.g. CJK) is regular typing, not a paste.
   if text.len > 1:
+    if nextRuneBoundary(text, 0) == text.len:
+      let selectedLen = max(0, panel.selectionEnd - panel.selectionStart)
+      if panel.inputText.len - selectedLen + text.len > MaxInputLen:
+        return false
+      panel.replaceSelection(text, coalesce = not panel.hasInputSelection())
+      return true
     return panel.handlePasteViaTextInput(text)
 
   # Enforce input length limit to prevent pathological input.
-  if panel.inputText.len + text.len > MaxInputLen:
+  let selectedLen = max(0, panel.selectionEnd - panel.selectionStart)
+  if panel.inputText.len - selectedLen + text.len > MaxInputLen:
     return false
-  panel.replaceSelection(text)
+  panel.replaceSelection(text, coalesce = not panel.hasInputSelection())
   return true
 
+proc caretPosAt(panel: AIPanel, bounds: Rect, x, y: int): int =
+  let field = panel.inputFieldBounds(bounds)
+  let localX = x - (field.x + InputPaddingX)
+  let localY = y - (field.y + InputPaddingY)
+  posFromPoint(panel.inputLayout, panel.layoutFont, localX, localY,
+               panel.lastLineHeight, panel.inputScrollTop)
+
+proc prepareInputContextClick*(panel: AIPanel, bounds: Rect, x, y: int) =
+  ## Move the caret to a right-click point inside the composer unless the click
+  ## lands inside the current selection.
+  panel.ensureInputLayout()
+  let pos = panel.caretPosAt(bounds, x, y)
+  panel.focused = true
+  if panel.hasInputSelection() and
+     pos >= panel.selectionStart and pos <= panel.selectionEnd:
+    return
+  panel.cursorPos = pos
+  panel.selectionStart = pos
+  panel.selectionEnd = pos
+  panel.hasDesiredCaretX = false
+  panel.lastEditCoalesce = false
+  panel.resetInputBlink()
+  panel.ensureCaretVisible()
+
 proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
+  panel.ensureInputLayout()
   if e.kind == MouseDownEvent:
-    let inputY = bounds.y + bounds.h - InputHeight
+    let area = panel.inputAreaBounds(bounds)
+    let field = panel.inputFieldBounds(bounds)
 
     # Send/Stop button: inside input box, bottom-right overflow
-    let sendBtnSize = 24
-    let inputBoundsW = bounds.w - MessagePadding * 2
-    let inputBoundsY = inputY + ToolbarHeight + 6
-    let inputBoundsH = InputHeight - ToolbarHeight - 12
-    let sendBtnX = bounds.x + MessagePadding + inputBoundsW - sendBtnSize - 4
-    let sendBtnY = inputBoundsY + inputBoundsH - sendBtnSize - 4
-    let sendBtnBounds = rect(sendBtnX, sendBtnY, sendBtnSize, sendBtnSize)
-    if sendBtnBounds.contains(point(e.x, e.y)):
+    let sendBtnBounds = sendButtonBounds(field)
+    if e.button == LeftButton and sendBtnBounds.contains(point(e.x, e.y)):
       if panel.isStreaming:
         if panel.onStop != nil:
           panel.onStop()
@@ -710,16 +1262,16 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
     let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
     let iconBtnBounds = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize)
-    if iconBtnBounds.contains(point(e.x, e.y)):
+    if e.button == LeftButton and iconBtnBounds.contains(point(e.x, e.y)):
       if panel.onAgentMenu != nil:
         panel.onAgentMenu(e.x, e.y)
       return true
 
     # Model selection dropdown above input box (unified preset/model picker)
     if panel.showModelControls:
-      let toolbarY = inputY + 4
+      let toolbarY = area.y + 4
       let modelBtnBounds = rect(bounds.x + MessagePadding, toolbarY, ModelButtonWidth, ToolbarHeight - 2)
-      if modelBtnBounds.contains(point(e.x, e.y)):
+      if e.button == LeftButton and modelBtnBounds.contains(point(e.x, e.y)):
         if panel.onModelMenu != nil:
           panel.onModelMenu(e.x, e.y)
         return true
@@ -728,20 +1280,47 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
       let toggleW = 72
       let toggleH = ToolbarHeight - 2
       let toggleX = modelBtnBounds.x + modelBtnBounds.w + 8
-      if rect(toggleX, toolbarY, toggleW, toggleH).contains(point(e.x, e.y)):
+      if e.button == LeftButton and rect(toggleX, toolbarY, toggleW, toggleH).contains(point(e.x, e.y)):
         if panel.onPlanModeToggle != nil:
           panel.onPlanModeToggle()
         return true
 
       # Variants (reasoning-effort) menu, after the Plan/Build toggle
-      if panel.showVariants:
+      if panel.showVariants and e.button == LeftButton:
         let varX = toggleX + toggleW + 8
         if rect(varX, toolbarY, VariantsButtonWidth, toggleH).contains(point(e.x, e.y)):
           if panel.onVariantsMenu != nil:
             panel.onVariantsMenu(e.x, e.y)
           return true
 
-    let inputContentTop = if panel.showModelControls: inputY + ToolbarHeight else: inputY
+    if e.button == LeftButton and field.contains(point(e.x, e.y)):
+      panel.focused = true
+      panel.lastEditCoalesce = false
+      let pos = panel.caretPosAt(bounds, e.x, e.y)
+      if e.clicks >= 3:
+        let (lineStart, lineEnd) = paragraphBoundsAt(panel.inputText, pos)
+        panel.selectionStart = lineStart
+        panel.selectionEnd = lineEnd
+        panel.cursorPos = lineEnd
+        panel.mouseSelecting = false
+      elif e.clicks >= 2:
+        let (wordStart, wordEnd) = wordBoundsAt(panel.inputText, pos)
+        panel.selectionStart = wordStart
+        panel.selectionEnd = wordEnd
+        panel.cursorPos = wordEnd
+        panel.mouseSelecting = false
+      else:
+        panel.mouseSelecting = true
+        panel.mouseSelAnchor = pos
+        panel.cursorPos = pos
+        panel.selectionStart = pos
+        panel.selectionEnd = pos
+      panel.hasDesiredCaretX = false
+      panel.resetInputBlink()
+      panel.ensureCaretVisible()
+      return true
+
+    let inputContentTop = if panel.showModelControls: area.y + ToolbarHeight else: area.y
     if e.y >= inputContentTop:
       panel.focused = true
       panel.cursorVisible = true
@@ -752,6 +1331,15 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     return true
 
   if e.kind == MouseMoveEvent:
+    if panel.mouseSelecting:
+      let pos = panel.caretPosAt(bounds, e.x, e.y)
+      panel.selectionStart = min(panel.mouseSelAnchor, pos)
+      panel.selectionEnd = max(panel.mouseSelAnchor, pos)
+      panel.cursorPos = pos
+      panel.resetInputBlink()
+      panel.ensureCaretVisible()
+      return true
+    let area = panel.inputAreaBounds(bounds)
     let iconBtnSize = 28
     let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
     let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
@@ -760,8 +1348,7 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     panel.hoverVariants = false
     panel.hoverInput = false
     if panel.showModelControls:
-      let inputY = bounds.y + bounds.h - InputHeight
-      let toolbarY = inputY + 4
+      let toolbarY = area.y + 4
       let modelBtnBounds = rect(bounds.x + MessagePadding, toolbarY, ModelButtonWidth, ToolbarHeight - 2)
       panel.hoverModelMenu = modelBtnBounds.contains(point(e.x, e.y))
       # Plan/Build toggle hover
@@ -773,22 +1360,34 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
       panel.hoverVariants = panel.showVariants and
         rect(toggleX + toggleW + 8, toolbarY, VariantsButtonWidth, toggleH).contains(point(e.x, e.y))
       # Input text area starts below the model toolbar
-      panel.hoverInput = e.y >= inputY + ToolbarHeight
+      panel.hoverInput = e.y >= area.y + ToolbarHeight
     else:
-      let inputY = bounds.y + bounds.h - InputHeight
-      panel.hoverInput = e.y >= inputY
-    # Send button hover (inside input box, bottom-right)
-    let sendBtnSize = 24
-    let inputBoundsW = bounds.w - MessagePadding * 2
-    let inputY2 = bounds.y + bounds.h - InputHeight
-    let inputBoundsY = inputY2 + ToolbarHeight + 6
-    let inputBoundsH = InputHeight - ToolbarHeight - 12
-    let sendBtnX = bounds.x + MessagePadding + inputBoundsW - sendBtnSize - 4
-    let sendBtnY = inputBoundsY + inputBoundsH - sendBtnSize - 4
-    panel.hoverSendButton = rect(sendBtnX, sendBtnY, sendBtnSize, sendBtnSize).contains(point(e.x, e.y))
+      panel.hoverInput = e.y >= area.y
+    let field = panel.inputFieldBounds(bounds)
+    panel.hoverSendButton = sendButtonBounds(field).contains(point(e.x, e.y))
     return true
 
+  if e.kind == MouseUpEvent:
+    if panel.mouseSelecting:
+      panel.mouseSelecting = false
+      return true
+    return false
+
   if e.kind == MouseWheelEvent:
+    # Scroll the composer internally when it has overflow; otherwise scroll the
+    # surrounding message list.
+    if panel.hoverInput:
+      let totalLines = panel.inputLayout.lines.len
+      let visible = panel.visibleInputLines()
+      if totalLines > visible:
+        let oldTop = panel.inputScrollTop
+        let maxTop = totalLines - visible
+        let delta = clamp(int64(e.y), -100_000, 100_000)
+        panel.inputScrollTop = int(clamp(int64(panel.inputScrollTop) -
+                                         delta * InputScrollStep,
+                                         0, int64(maxTop)))
+        if panel.inputScrollTop != oldTop:
+          return true
     let oldOffset = panel.scrollOffset
     # Avoid overflow when scrollOffset is the sentinel high(int) used before render clamping.
     var base = int64(panel.scrollOffset)
@@ -892,12 +1491,11 @@ proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleL
 
 proc messageIndexAt*(panel: AIPanel, y: int, font: Font, bounds: Rect): int =
   ## Return the message index at the given screen Y, or -1.
-  let messagesY = bounds.y + HeaderHeight
-  let messagesH = max(0, bounds.h - HeaderHeight - InputHeight)
-  if y < messagesY or y >= messagesY + messagesH:
+  let messagesBounds = panel.messagesAreaBounds(bounds)
+  if y < messagesBounds.y or y >= messagesBounds.y + messagesBounds.h:
     return -1
   let layouts = computeBubbleLayouts(panel, font, bounds)
-  let contentY = y - messagesY + panel.scrollOffset
+  let contentY = y - messagesBounds.y + panel.scrollOffset
   for bubble in layouts:
     if contentY >= bubble.y and contentY < bubble.y + bubble.h:
       return bubble.messageIndex
@@ -941,6 +1539,11 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   let bgHover = currentTheme.getColor(tcSurfaceHover)
   let fm = font.getFontMetrics()
 
+  # Re-layout the composer before the message area is sized so auto-grow and
+  # clipping stay in sync with what the mouse handlers see.
+  let composerTextW = max(0, bounds.w - MessagePadding * 2 - InputPaddingX * 2 - InputRightGutter)
+  panel.refreshInputLayout(font, composerTextW)
+
   # Panel background
   fillRect(bounds, bg)
 
@@ -974,9 +1577,9 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   drawIconCentered(iiAdd, iconBtnBounds)
 
   # Messages area
-  let messagesY = bounds.y + HeaderHeight
-  let messagesH = max(0, bounds.h - HeaderHeight - InputHeight)
-  let messagesBounds = rect(bounds.x, messagesY, bounds.w, messagesH)
+  let messagesBounds = panel.messagesAreaBounds(bounds)
+  let messagesY = messagesBounds.y
+  let messagesH = messagesBounds.h
 
   # Clip messages area
   setClipRect(messagesBounds)
@@ -1053,8 +1656,9 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   # Input area: keep the area on the panel surface and inset the text field
   # (filled with headerBg below) so the composer edge reads without relying on
   # a 1px border alone.
-  let inputY = bounds.y + bounds.h - InputHeight
-  fillRect(rect(bounds.x, inputY, bounds.w, InputHeight), bg)
+  let areaBounds = panel.inputAreaBounds(bounds)
+  let inputY = areaBounds.y
+  fillRect(areaBounds, bg)
   fillRect(rect(bounds.x, inputY, bounds.w, 1), borderC)
 
   # Model selector dropdown above input box (built-in agent only)
@@ -1150,12 +1754,7 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
       let varTextW = font.measureText(varText).w
       discard font.drawText(varBounds.x + (VariantsButtonWidth - varTextW) div 2, labelY, varText, textMuted, color(0, 0, 0, 0))
 
-  let inputBounds = rect(
-    bounds.x + MessagePadding,
-    inputY + ToolbarHeight + 6,
-    bounds.w - MessagePadding * 2,
-    InputHeight - ToolbarHeight - 12
-  )
+  let inputBounds = panel.inputFieldBounds(bounds)
   # Darker inset field so it (and the send button inside it) stand out from the panel
   fillRect(inputBounds, headerBg)
   let inputBorderColor = if panel.focused: accentC else: borderC
@@ -1164,25 +1763,35 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   fillRect(rect(inputBounds.x, inputBounds.y, 1, inputBounds.h), inputBorderColor)
   fillRect(rect(inputBounds.x + inputBounds.w - 1, inputBounds.y, 1, inputBounds.h), inputBorderColor)
 
-  let innerTextW = max(0, inputBounds.w - 16)
-  let inputLines = wrapTextToWidth(panel.inputText, font, innerTextW)
+  let textOriginX = inputBounds.x + InputPaddingX
+  let textOriginY = inputBounds.y + InputPaddingY
+  let lineH = fm.lineHeight
+
+  # Clip composer content to the inset field so wrapped lines and the caret
+  # never draw over the border, toolbar or send button.
+  setClipRect(rect(inputBounds.x + 1, inputBounds.y + 1,
+                   max(0, inputBounds.w - 2), max(0, inputBounds.h - 2)))
 
   if panel.inputText.len == 0:
-    discard font.drawText(inputBounds.x + 8, inputBounds.y + 8, panel.placeholder, textMuted, color(0, 0, 0, 0))
+    discard font.drawText(textOriginX, textOriginY, panel.placeholder, textMuted, color(0, 0, 0, 0))
   else:
     # Selection highlight behind text
     if panel.focused and panel.selectionStart < panel.selectionEnd:
       let selColor = currentTheme.getColor(tcSelection)
       let selBg = color(selColor.r, selColor.g, selColor.b, 120)
-      let spans = selectionVisualSpans(panel.inputText, panel.selectionStart, panel.selectionEnd, font, innerTextW)
-      for span in spans:
-        let sx = inputBounds.x + 8 + span.x
-        let sy = inputBounds.y + 8 + span.line * fm.lineHeight
-        fillRect(rect(sx, sy, max(2, span.w), fm.lineHeight), selBg)
-    var lineY = inputBounds.y + 8
-    for line in inputLines:
-      discard font.drawText(inputBounds.x + 8, lineY, line, textC, color(0, 0, 0, 0))
-      lineY += fm.lineHeight
+      for span in selectionSpans(panel.inputLayout, panel.selectionStart,
+                                 panel.selectionEnd, font):
+        let sx = textOriginX + span.x
+        let sy = textOriginY + (span.line - panel.inputScrollTop) * lineH
+        if sy + lineH > inputBounds.y and sy < inputBounds.y + inputBounds.h:
+          fillRect(rect(sx, sy, max(2, span.w), lineH), selBg)
+    let visible = panel.visibleInputLines()
+    let firstLine = max(0, panel.inputScrollTop)
+    let lastLine = min(panel.inputLayout.lines.len, firstLine + visible)
+    for i in firstLine ..< lastLine:
+      let line = panel.inputLayout.lines[i]
+      let lineY = textOriginY + (i - firstLine) * lineH
+      discard font.drawText(textOriginX, lineY, line.text, textC, color(0, 0, 0, 0))
 
   # Cursor blink
   var blink = false
@@ -1194,16 +1803,17 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
     blink = panel.cursorVisible
 
   if panel.focused and blink:
-    let (cursorLine, cursorX) = cursorVisualPos(panel.inputText, panel.cursorPos, font, innerTextW)
-    let drawCursorX = inputBounds.x + 8 + cursorX
-    let drawCursorY = inputBounds.y + 8 + cursorLine * fm.lineHeight
-    fillRect(rect(drawCursorX, drawCursorY, 2, fm.lineHeight), textC)
+    let (cursorLine, cursorX) = caretVisualPos(panel.inputLayout, panel.cursorPos, font)
+    if cursorLine >= panel.inputScrollTop and
+       cursorLine < panel.inputScrollTop + panel.visibleInputLines():
+      let drawCursorX = textOriginX + cursorX
+      let drawCursorY = textOriginY + (cursorLine - panel.inputScrollTop) * lineH
+      fillRect(rect(drawCursorX, drawCursorY, 2, lineH), textC)
+
+  restoreState()
 
   # Send/stop button: inside input box at bottom-right, overflowing the border
-  let sendBtnSize = 24
-  let sendBtnX = inputBounds.x + inputBounds.w - sendBtnSize - 4
-  let sendBtnY = inputBounds.y + inputBounds.h - sendBtnSize - 4
-  let sendBtnBounds = rect(sendBtnX, sendBtnY, sendBtnSize, sendBtnSize)
+  let sendBtnBounds = sendButtonBounds(inputBounds)
   let sendBtnBg = if panel.hoverSendButton: currentTheme.getColor(tcSurfaceHover) else: currentTheme.getColor(tcSurface)
   fillRect(sendBtnBounds, sendBtnBg)
   let sendBtnBorderC = if panel.hoverSendButton: currentTheme.getColor(tcTextSecondary) else: currentTheme.getColor(tcTextDisabled)

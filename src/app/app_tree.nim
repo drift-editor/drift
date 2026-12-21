@@ -217,8 +217,15 @@ template buildEditorRoot*(app, layout): Node =
     aiNode.onMouseDown = proc(n: Node, e: Event): bool =
       app.focus = afAiPanel
       discard app.aiPanel.handleMouse(e, n.bounds)
+      if e.button == LeftButton and app.aiPanel.isSelectingWithMouse():
+        # Capture the pointer so drag-selection keeps tracking outside the panel.
+        return app.interaction.beginInteraction(
+          ikWidgetDrag, "aiPanel", e.button, point(e.x, e.y), curIbeam)
       false
     aiNode.onMouseMove = proc(n: Node, e: Event): bool =
+      discard app.aiPanel.handleMouse(e, n.bounds)
+      true
+    aiNode.onMouseUp = proc(n: Node, e: Event): bool =
       discard app.aiPanel.handleMouse(e, n.bounds)
       true
     aiNode.onMouseWheel = proc(n: Node, e: Event): bool =

@@ -30,13 +30,19 @@ proc normalizeMods(mods: set[Modifier]): set[Modifier] =
     result.excl GuiPressed
     result.incl CtrlPressed
 
-proc dispatch*(reg: CommandRegistry, e: Event): bool =
+proc commandIdFor*(reg: CommandRegistry, e: Event): string =
+  ## Resolve the command bound to a key event without executing it.
   if e.kind != KeyDownEvent:
-    return false
-  var id = reg.keybindings.getOrDefault((e.mods, e.key), "")
-  if id.len == 0:
-    id = reg.keybindings.getOrDefault((normalizeMods(e.mods), e.key), "")
-  if id.len > 0 and id in reg.actions:
+    return ""
+  result = reg.keybindings.getOrDefault((e.mods, e.key), "")
+  if result.len == 0:
+    result = reg.keybindings.getOrDefault((normalizeMods(e.mods), e.key), "")
+  if result.len > 0 and result notin reg.actions:
+    result = ""
+
+proc dispatch*(reg: CommandRegistry, e: Event): bool =
+  let id = reg.commandIdFor(e)
+  if id.len > 0:
     reg.actions[id]()
     return true
   false

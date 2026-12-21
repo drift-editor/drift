@@ -23,6 +23,8 @@ proc cancelActiveInteraction*(app: App) =
   of ikWidgetDrag:
     if active.ownerId == "fileExplorer":
       app.fileExplorer.cancelPointerInteraction()
+    elif active.ownerId == "aiPanel":
+      app.aiPanel.cancelMouseSelection()
   of ikTabDrag:
     app.cancelTabDrag()
   else:
@@ -441,22 +443,40 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
         app.contextMenu.showAt(e.x, e.y)
         result = true
     elif app.aiPanelVisible and layout.rightPanel.contains(point(e.x, e.y)):
-      let messagesY = layout.rightPanel.y + 32  # HeaderHeight
-      let inputY = layout.rightPanel.y + layout.rightPanel.h - 72  # InputHeight
-      if e.y >= messagesY and e.y < inputY:
+      let panel = app.aiPanel
+      let messagesBounds = panel.messagesAreaBounds(layout.rightPanel)
+      let fieldBounds = panel.inputFieldBounds(layout.rightPanel)
+      if messagesBounds.contains(point(e.x, e.y)):
         app.contextMenu.clear()
-        let clickedIdx = app.aiPanel.messageIndexAt(e.y, app.uiFont, layout.rightPanel)
+        let clickedIdx = panel.messageIndexAt(e.y, app.uiFont, layout.rightPanel)
         if clickedIdx >= 0:
           app.contextMenu.addItem("copy", "Copy Message", proc() =
-            discard app.aiPanel.copyMessageAt(clickedIdx))
+            discard panel.copyMessageAt(clickedIdx))
         app.contextMenu.addItem("copyLast", "Copy Last Message", proc() =
-          discard app.aiPanel.copyLastAssistantMessage())
+          discard panel.copyLastAssistantMessage())
         app.contextMenu.addSeparator()
         app.contextMenu.addItem("clear", "Clear Conversation", proc() =
-          app.aiPanel.clearChat()
-          if app.aiPanel.onNewSession != nil:
-            app.aiPanel.onNewSession())
+          panel.clearChat()
+          if panel.onNewSession != nil:
+            panel.onNewSession())
         app.contextMenu.showAt(e.x, e.y)
+        result = true
+      elif fieldBounds.contains(point(e.x, e.y)):
+        app.focus = afAiPanel
+        panel.prepareInputContextClick(layout.rightPanel, e.x, e.y)
+        app.contextMenu.clear()
+        if panel.hasInputSelection():
+          app.contextMenu.addItem("cut", "Cut", proc() =
+            discard panel.cutInputSelection())
+          app.contextMenu.addItem("copy", "Copy", proc() =
+            discard panel.copyInputSelection())
+          app.contextMenu.addSeparator()
+        app.contextMenu.addItem("paste", "Paste", proc() =
+          discard panel.pasteInputFromClipboard())
+        if panel.inputText.len > 0:
+          app.contextMenu.addItem("selectAll", "Select All", proc() =
+            panel.selectAllInput())
+        app.contextMenu.showAt(e.x, e.y, app.width, app.height)
         result = true
     elif app.currentBuffer >= 0 and app.paneEditorBounds(editorLayout, app.activePaneId).contains(point(e.x, e.y)):
       app.contextMenu.clear()
@@ -633,8 +653,14 @@ proc handleKeyDown(app: App; e: Event; layout: AppLayout;
       return true
   else:
     discard
-  if app.commands.dispatch(e):
-    return true
+  # Editor edit commands must only act on the editor. When another panel has
+  # focus (e.g. the AI composer), editing chords are consumed by that panel or
+  # ignored instead of mutating the active buffer.
+  let cmdId = app.commands.commandIdFor(e)
+  if cmdId.len > 0:
+    if not (cmdId.startsWith("edit.") and app.focus != afEditor):
+      app.commands.exec(cmdId)
+      return true
   if e.key == KeyEsc:
     if app.searchPanel.isVisible:
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil

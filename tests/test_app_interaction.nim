@@ -247,4 +247,162 @@ block:
         "image preview passes premultiplied ARGB pixels")
   if fileExists(previewPath): removeFile(previewPath)
 
+# --- AI composer shortcut gating, drag capture and context menu (#54/#56) -----
+block:
+  app.uiFont = app.font
+  if app.contextMenu == nil:
+    app.contextMenu = newContextMenu(app.uiFont)
+  app.aiPanelVisible = true
+  let aiLayout = computeLayout(app.width, app.height, app.sidebarVisible,
+                               app.showTerminal, app.terminalHeight,
+                               app.sidebarWidth, app.aiPanelVisible,
+                               app.aiPanelWidth)
+  let aiEditorLayout = app.editorLayoutFor(aiLayout.editor)
+  let aiBounds = aiLayout.rightPanel
+
+  # Editor edit history: one undoable insertion.
+  app.currentBuffer = idx
+  app.buffers[idx].ed.setText("hello world\nsecond line")
+  app.buffers[idx].ed.insertText("X")
+  let editorAfterInsert = app.buffers[idx].ed.fullText()
+
+  # Typing goes to the composer; Ctrl+Z must undo the composer, not the editor.
+  app.aiPanel.clearChat()
+  app.aiPanel.inputText = ""
+  app.aiPanel.cursorPos = 0
+  app.aiPanel.selectionStart = 0
+  app.aiPanel.selectionEnd = 0
+  app.aiPanel.focused = true
+  app.aiPanel.render(app.uiFont, aiBounds)
+  app.focus = afAiPanel
+  app.rootNode = buildNodeTree(app, aiLayout)
+  var te = Event(kind: TextInputEvent)
+  te.text[0] = 'a'
+  discard app.dispatchInputEvent(te, aiLayout, aiEditorLayout)
+  check(app.aiPanel.inputText == "a", "typing goes to the focused composer")
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: KeyDownEvent, key: KeyZ,
+    mods: {CtrlPressed}), aiLayout, aiEditorLayout)
+  check(app.aiPanel.inputText == "", "Ctrl+Z undoes composer input")
+  check(app.buffers[idx].ed.fullText() == editorAfterInsert,
+        "Ctrl+Z does not undo the editor buffer while composer is focused")
+
+  # Ctrl+Shift+K is an editor command; it must not delete lines while the
+  # composer (or another panel) is focused.
+  let editorBeforeCut = app.buffers[idx].ed.fullText()
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: KeyDownEvent, key: KeyK,
+    mods: {CtrlPressed, ShiftPressed}), aiLayout, aiEditorLayout)
+  check(app.buffers[idx].ed.fullText() == editorBeforeCut,
+        "editor line command does not leak to the editor while composer is focused")
+
+  # Editor shortcuts still work when the editor has focus.
+  app.focus = afEditor
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: KeyDownEvent, key: KeyZ,
+    mods: {CtrlPressed}), aiLayout, aiEditorLayout)
+  check(app.buffers[idx].ed.fullText() == "hello world\nsecond line",
+        "Ctrl+Z still undoes the editor when editor is focused")
+
+  # edit.* commands are gated on editor focus for every other panel.
+  app.buffers[idx].ed.insertText("Q")
+  let editorBeforeGated = app.buffers[idx].ed.fullText()
+  app.focus = afFiles
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: KeyDownEvent, key: KeyZ,
+    mods: {CtrlPressed}), aiLayout, aiEditorLayout)
+  check(app.buffers[idx].ed.fullText() == editorBeforeGated,
+        "edit.undo is gated to editor focus")
+
+  # Drag selection in the composer captures the pointer at app level.
+  app.aiPanel.inputText = "hello world\nsecond line"
+  app.aiPanel.cursorPos = 0
+  app.aiPanel.selectionStart = 0
+  app.aiPanel.selectionEnd = 0
+  app.aiPanel.focused = false
+  app.focus = afEditor
+  app.aiPanel.render(app.uiFont, aiBounds)
+  let field = app.aiPanel.inputFieldBounds(aiBounds)
+  let ox = field.x + 8
+  let oy = field.y + 8
+  app.contextMenu.hide()
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: ox + 5 * 8,
+    y: oy + 2, button: LeftButton, clicks: 1), aiLayout, aiEditorLayout)
+  check(app.focus == afAiPanel, "clicking the composer focuses the AI panel")
+  check(app.interaction.hasActive and
+        app.interaction.active.kind == ikWidgetDrag and
+        app.interaction.active.ownerId == "aiPanel",
+        "composer click starts a captured pointer interaction")
+  check(app.aiPanel.cursorPos == 5, "composer click places the caret")
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseMoveEvent, x: 780, y: 580),
+                                 aiLayout, aiEditorLayout)
+  check(app.aiPanel.selectionStart == 5 and
+        app.aiPanel.selectionEnd == app.aiPanel.inputText.len,
+        "captured drag extends the composer selection outside the panel")
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseUpEvent, x: 780, y: 580,
+    button: LeftButton), aiLayout, aiEditorLayout)
+  check(not app.interaction.hasActive, "mouse up ends composer drag capture")
+
+  # Window focus loss cancels composer drag selection cleanly.
+  app.aiPanel.render(app.uiFont, aiBounds)
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: ox + 2 * 8,
+    y: oy + 2, button: LeftButton, clicks: 1), aiLayout, aiEditorLayout)
+  check(app.interaction.hasActive, "second composer drag is captured")
+  discard app.dispatchInputEvent(Event(kind: WindowFocusLostEvent),
+                                 aiLayout, aiEditorLayout)
+  check(not app.interaction.hasActive and not app.aiPanel.isSelectingWithMouse(),
+        "focus loss cancels composer drag selection")
+
+  # Right-click inside the composer opens cut/copy/paste/select-all menu.
+  app.aiPanel.selectionStart = 0
+  app.aiPanel.selectionEnd = 5
+  app.aiPanel.cursorPos = 5
+  app.contextMenu.hide()
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: ox + 2 * 8,
+    y: oy + 2, button: RightButton, clicks: 1), aiLayout, aiEditorLayout)
+  check(app.contextMenu.isVisible, "right-click in composer opens context menu")
+  var itemIds: seq[string] = @[]
+  var pasteAction: proc() = nil
+  for item in app.contextMenu.items:
+    if item.menuType != mitSeparator:
+      itemIds.add(item.id)
+      if item.id == "paste": pasteAction = item.action
+  check("cut" in itemIds and "copy" in itemIds and "paste" in itemIds and
+        "selectAll" in itemIds,
+        "composer context menu offers cut/copy/paste/select all")
+  check(app.aiPanel.selectionStart == 0 and app.aiPanel.selectionEnd == 5,
+        "right-click inside composer selection keeps it")
+  putClipboardText("HI")
+  check(pasteAction != nil, "paste menu action exists")
+  if pasteAction != nil: pasteAction()
+  check(app.aiPanel.inputText == "HI world\nsecond line",
+        "composer context-menu paste replaces the selection")
+  app.contextMenu.hide()
+
+  # Right-click in the message area still opens the message context menu.
+  app.aiPanel.messages = @[ChatMessage(role: "assistant", content: "answer")]
+  app.aiPanel.invalidateBubbleCache()
+  app.aiPanel.scrollOffset = 0
+  app.aiPanel.render(app.uiFont, aiBounds)
+  app.contextMenu.hide()
+  app.rootNode = buildNodeTree(app, aiLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: aiBounds.x + 20,
+    y: aiBounds.y + 32 + 10, button: RightButton, clicks: 1),
+    aiLayout, aiEditorLayout)
+  check(app.contextMenu.isVisible, "right-click in message area opens message menu")
+  var msgIds: seq[string] = @[]
+  for item in app.contextMenu.items:
+    if item.menuType != mitSeparator: msgIds.add(item.id)
+  check("copy" in msgIds and "copyLast" in msgIds and "clear" in msgIds,
+        "message context menu items present")
+  check((app.aiPanel.inputFieldBounds(aiBounds)).y < aiBounds.y + aiBounds.h,
+        "message context menu boundary uses dynamic composer height")
+  app.contextMenu.hide()
+  app.aiPanelVisible = false
+
 echo "All app interaction tests passed!"
