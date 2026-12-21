@@ -375,41 +375,41 @@ block:
   p.render(font, Bounds)
   check(p.composerHeight == InputHeight, "single CJK line keeps base composer height")
 
-# --- empty state with starter prompts and keyboard hint (#57) ----------------
+# --- empty conversation stays clean: only a quiet keyboard hint --------------
 block:
   fills.setLen 0; drawn.setLen 0; clipRects.setLen 0
   let p = newAIPanel("Ask AI...")
   const Bounds = rect(0, 0, 320, 420)
   p.render(font, Bounds)
-  var hasTitle = false
+  let area = p.messagesAreaBounds(Bounds)
   var hasHint = false
-  var starterTexts: seq[string] = @[]
   for rec in drawn:
-    if rec.text == "How can I help?": hasTitle = true
-    if "Enter to send" in rec.text and "Shift+Enter" in rec.text: hasHint = true
-    for prompt in DefaultStarterPrompts:
-      if rec.text == prompt: starterTexts.add(rec.text)
-  check(hasTitle, "empty state shows a welcome heading")
+    check(rec.text != "How can I help?", "empty state has no welcome heading")
+    check(not ("Explain the selected code" in rec.text),
+          "empty state has no starter prompt cards")
+    check(not ("Find and fix a bug" in rec.text),
+          "empty state has no starter prompt cards")
+    if "Enter to send" in rec.text and "Shift+Enter" in rec.text:
+      hasHint = true
+      check(rec.y >= area.y + area.h div 2,
+            "keyboard hint sits near the bottom of the empty conversation")
+      check(rec.y + 16 <= area.y + area.h,
+            "keyboard hint stays inside the messages area")
   check(hasHint, "empty state shows the keyboard hint")
-  check(starterTexts.len == 3, "three starter prompts are rendered")
-  let starterRects = p.starterPromptRects(Bounds)
-  check(starterRects.len == 3, "three starter cards have hit rects")
-  let firstRect = starterRects[0]
-  let clickStarter = Event(kind: MouseDownEvent,
-    x: firstRect.x + 10, y: firstRect.y + 10, button: LeftButton, clicks: 1)
-  check(p.handleMouse(clickStarter, Bounds), "starter click is consumed")
-  check(p.inputText == DefaultStarterPrompts[0], "starter click fills the composer")
-  check(p.cursorPos == p.inputText.len, "starter click places caret at end")
-  check(p.focused, "starter click focuses the composer")
 
-  # The empty state disappears once a conversation has messages.
+  # Clicking the empty conversation must not inject or overwrite composer text.
+  discard p.handleMouse(Event(kind: MouseDownEvent,
+    x: area.x + area.w div 2, y: area.y + 60, button: LeftButton, clicks: 1), Bounds)
+  check(p.inputText.len == 0, "clicking empty conversation leaves composer empty")
+
+  # The hint disappears once a conversation has messages.
   drawn.setLen 0
-  p.inputText = ""
   p.messages.add(ChatMessage(role: "user", content: "hello"))
   p.invalidateBubbleCache()
   p.render(font, Bounds)
   for rec in drawn:
-    check(rec.text != "How can I help?", "empty state hidden when messages exist")
+    check(not ("Enter to send" in rec.text),
+          "empty-state hint hidden when messages exist")
 
 # --- removable context chips above the composer (#57) ------------------------
 block:

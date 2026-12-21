@@ -32,9 +32,6 @@ const
   ContextChipPadX = 6
   ContextChipCloseSize = 14
   ContextChipMinWidth = 48
-  StarterPromptHeight = 30
-  StarterPromptGap = 6
-  StarterPromptPadX = 12
   ModelButtonMinWidth = 92
   PlanBuildWidth = 72
   ReasoningButtonWidth = 132
@@ -76,12 +73,6 @@ proc nextRuneBoundary(s: string, bytePos: int): int =
   if bytePos < 0:
     return 0
   min(s.len, bytePos + max(1, runeLenAt(s, bytePos)))
-
-const DefaultStarterPrompts* = [
-  "Explain the selected code",
-  "Find and fix a bug in this file",
-  "Write tests for this function",
-]
 
 type
   ContextChip* = object
@@ -178,7 +169,6 @@ type
     hoverPlanMode*: bool
     hoverVariants*: bool
     hoverInput*: bool
-    hoverStarter*: int
     hoverContextChipClose*: int
     placeholder*: string
     subtitle*: string
@@ -190,15 +180,13 @@ type
     planMode*: bool
     userScrolledUp*: bool
     rightClickedMessageIndex*: int
-    starterPrompts*: seq[string]
     contextChips*: seq[ContextChip]
     dismissedContext: seq[string]
-    # Geometry cached by render for hit-testing header identity, starters and chips.
+    # Geometry cached by render for hit-testing header identity and chips.
     newChatBtnRect*: Rect
     agentBtnRect*: Rect
     headerAgentRect*: Rect
     headerModelRect*: Rect
-    starterRects*: seq[Rect]
     contextChipRects*: seq[Rect]
     # Composer layout / editing state
     composerHeight*: int         ## Current composer area height (grows with content).
@@ -259,7 +247,6 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     hoverPlanMode: false,
     hoverVariants: false,
     hoverInput: false,
-    hoverStarter: -1,
     hoverContextChipClose: -1,
     placeholder: placeholder,
     subtitle: "",
@@ -271,14 +258,12 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     planMode: false,
     userScrolledUp: false,
     rightClickedMessageIndex: -1,
-    starterPrompts: @DefaultStarterPrompts,
     contextChips: @[],
     dismissedContext: @[],
     newChatBtnRect: rect(0, 0, 0, 0),
     agentBtnRect: rect(0, 0, 0, 0),
     headerAgentRect: rect(0, 0, 0, 0),
     headerModelRect: rect(0, 0, 0, 0),
-    starterRects: @[],
     contextChipRects: @[],
     composerHeight: InputHeight,
     inputScrollTop: 0,
@@ -617,29 +602,6 @@ proc headerButtonRects(bounds: Rect): tuple[newChat, agent: Rect] =
   let newChat = rect(agent.x - HeaderButtonGap - HeaderButtonSize,
                      y, HeaderButtonSize, HeaderButtonSize)
   (newChat, agent)
-
-proc starterPromptRects*(panel: AIPanel, bounds: Rect): seq[Rect] =
-  ## Geometry of the clickable starter prompt cards in the empty state.
-  result = @[]
-  if panel.messages.len > 0 or panel.isStreaming:
-    return
-  let area = panel.messagesAreaBounds(bounds)
-  let w = max(0, min(area.w - 32, 420))
-  if w <= 0:
-    return
-  let x = area.x + (area.w - w) div 2
-  var y = area.y + 74
-  for prompt in panel.starterPrompts:
-    if y + StarterPromptHeight > area.y + area.h - 8:
-      break
-    result.add(rect(x, y, w, StarterPromptHeight))
-    y += StarterPromptHeight + StarterPromptGap
-
-proc starterPromptAt(panel: AIPanel, bounds: Rect, x, y: int): int =
-  for i, r in panel.starterRects:
-    if r.contains(point(x, y)):
-      return i
-  -1
 
 proc contextChipRectsForRender(panel: AIPanel, bounds: Rect, font: Font): seq[Rect] =
   result = @[]
@@ -1561,20 +1523,6 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
           panel.onMoreMenu(e.x, e.y)
         return true
 
-    # Empty-state starter prompt cards.
-    if e.button == LeftButton:
-      let starterIdx = panel.starterPromptAt(bounds, e.x, e.y)
-      if starterIdx >= 0 and starterIdx < panel.starterPrompts.len:
-        panel.inputText = panel.starterPrompts[starterIdx]
-        panel.cursorPos = panel.inputText.len
-        panel.selectionStart = panel.cursorPos
-        panel.selectionEnd = panel.cursorPos
-        panel.focused = true
-        panel.resetInputEditingState()
-        panel.resetInputBlink()
-        panel.lastEditCoalesce = false
-        return true
-
     if e.button == LeftButton and field.contains(point(e.x, e.y)):
       panel.focused = true
       panel.lastEditCoalesce = false
@@ -1636,7 +1584,6 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     panel.hoverInput = e.y >= field.y - InputPaddingY
     panel.hoverSendButton = sendButtonBounds(field).contains(pt)
     panel.hoverContextChipClose = panel.contextChipCloseAt(e.x, e.y)
-    panel.hoverStarter = panel.starterPromptAt(bounds, e.x, e.y)
     return true
 
   if e.kind == MouseUpEvent:
@@ -1892,40 +1839,13 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   # Clip messages area
   setClipRect(messagesBounds)
 
-  # Empty state: heading, three actionable starter prompts and composer hint.
-  panel.starterRects = panel.starterPromptRects(bounds)
+  # Quiet keyboard hint at the bottom of an empty conversation.
   if panel.messages.len == 0 and not panel.isStreaming:
-    let emptyTitleFont = styledFont(font, {FontStyle.bold})
-    let emptyX = messagesBounds.x + 16
-    let maxTextW = max(0, messagesBounds.w - 32)
-    discard emptyTitleFont.drawText(emptyX, messagesY + 16, "How can I help?",
-                                    textC, color(0, 0, 0, 0))
-    let subline = truncateToWidth("Ask about your code, or start with one of these:",
-                                  font, maxTextW)
-    discard font.drawText(emptyX, messagesY + 16 + fm.lineHeight + 4, subline,
-                          textMuted, color(0, 0, 0, 0))
-    for i, r in panel.starterRects:
-      let hovered = panel.hoverStarter == i
-      fillRect(r, if hovered: bgHover else: headerBg)
-      let cardBorder = if hovered: accentC else: borderC
-      fillRect(rect(r.x, r.y, r.w, 1), cardBorder)
-      fillRect(rect(r.x, r.y + r.h - 1, r.w, 1), cardBorder)
-      fillRect(rect(r.x, r.y, 1, r.h), cardBorder)
-      fillRect(rect(r.x + r.w - 1, r.y, 1, r.h), cardBorder)
-      if i < panel.starterPrompts.len:
-        let label = truncateToWidth(panel.starterPrompts[i], font,
-                                    max(0, r.w - StarterPromptPadX * 2))
-        let ty = r.y + (r.h - fm.lineHeight) div 2
-        discard font.drawText(r.x + StarterPromptPadX, ty, label,
-                              if hovered: textC else: textMuted,
-                              color(0, 0, 0, 0))
-    if panel.starterRects.len > 0:
-      let hintY = min(messagesY + messagesH - fm.lineHeight - 8,
-                      panel.starterRects[^1].y + panel.starterRects[^1].h + 12)
-      let hint = truncateToWidth("Enter to send · Shift+Enter for new line",
-                                 font, maxTextW)
-      discard font.drawText(emptyX, hintY, hint, textMuted,
-                            color(0, 0, 0, 0))
+    let hint = truncateToWidth("Enter to send · Shift+Enter for new line",
+                               font, max(0, messagesBounds.w - 32))
+    discard font.drawText(messagesBounds.x + 16,
+                          messagesY + messagesH - fm.lineHeight - 8,
+                          hint, textMuted, color(0, 0, 0, 0))
 
   # Compute layouts
   let bubbles = computeBubbleLayouts(panel, font, bounds)
