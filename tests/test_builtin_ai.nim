@@ -56,12 +56,12 @@ for m in enabledModels:
 let allModels = allBuiltinModels()
 assertEq(allModels.len > enabledModels.len, true, "allBuiltinModels should include more when unfiltered")
 
-# --- isBuiltinModelEnabled ---
+# --- isModelEnabled ---
 var cfgModels = defaultConfig()
-assertEq(isBuiltinModelEnabled(cfgModels, "deepseek", "deepseek-v4-flash"), true, "empty list enables all")
+assertEq(isModelEnabled(cfgModels, "deepseek", "deepseek-v4-flash"), true, "empty list enables all")
 cfgModels.aiEnabledModels = @["deepseek/deepseek-v4-pro"]
-assertEq(isBuiltinModelEnabled(cfgModels, "deepseek", "deepseek-v4-pro"), true, "enabled model")
-assertEq(isBuiltinModelEnabled(cfgModels, "deepseek", "deepseek-v4-flash"), false, "disabled model")
+assertEq(isModelEnabled(cfgModels, "deepseek", "deepseek-v4-pro"), true, "enabled model")
+assertEq(isModelEnabled(cfgModels, "deepseek", "deepseek-v4-flash"), false, "disabled model")
 
 # --- doChatCompletionWithModel rejects disabled model ---
 var cfgDisabled = defaultConfig()

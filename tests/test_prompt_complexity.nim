@@ -98,10 +98,10 @@ proc testResolveBuiltinModelDisabled() =
 
 proc testIsBuiltinModelEnabled() =
   var cfg = defaultConfig()
-  assert isBuiltinModelEnabled(cfg, "deepseek", "deepseek-v4-flash") == true, "empty list means all enabled"
+  assert isModelEnabled(cfg, "deepseek", "deepseek-v4-flash") == true, "empty list means all enabled"
   cfg.aiEnabledModels = @["deepseek/deepseek-v4-pro"]
-  assert isBuiltinModelEnabled(cfg, "deepseek", "deepseek-v4-pro") == true, "enabled model not recognized"
-  assert isBuiltinModelEnabled(cfg, "deepseek", "deepseek-v4-flash") == false, "disabled model reported as enabled"
+  assert isModelEnabled(cfg, "deepseek", "deepseek-v4-pro") == true, "enabled model not recognized"
+  assert isModelEnabled(cfg, "deepseek", "deepseek-v4-flash") == false, "disabled model reported as enabled"
 
 when isMainModule:
   testBasicScoring()
