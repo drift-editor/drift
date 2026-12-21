@@ -23,8 +23,23 @@ const
   InputScrollStep = 3      ## Visual lines moved per wheel notch.
   MessagePadding = 8
   MessageGap = 4
-  ModelButtonWidth = 112
-  VariantsButtonWidth = 58
+  HeaderButtonSize = 26
+  HeaderButtonGap = 4
+  HeaderButtonRightPad = 8
+  ContextChipHeight = 22
+  ContextChipRowHeight = 26
+  ContextChipGap = 4
+  ContextChipPadX = 6
+  ContextChipCloseSize = 14
+  ContextChipMinWidth = 48
+  StarterPromptHeight = 30
+  StarterPromptGap = 6
+  StarterPromptPadX = 12
+  ModelButtonMinWidth = 92
+  PlanBuildWidth = 72
+  ReasoningButtonWidth = 132
+  OverflowButtonWidth = 28
+  ToolbarGap = 6
   MaxMessages = 200        ## Cap stored messages to bound memory growth.
   MaxInputLen = 8000       ## Cap input text to prevent pathological input.
   InputUndoLimit = 100     ## Cap composer undo history.
@@ -62,7 +77,31 @@ proc nextRuneBoundary(s: string, bytePos: int): int =
     return 0
   min(s.len, bytePos + max(1, runeLenAt(s, bytePos)))
 
+const DefaultStarterPrompts* = [
+  "Explain the selected code",
+  "Find and fix a bug in this file",
+  "Write tests for this function",
+]
+
 type
+  ContextChip* = object
+    ## One removable context item shown above the composer and injected into
+    ## the prompt when the user sends a message.
+    kind*: string      ## "file", "cursor" or "selection"
+    label*: string     ## Short text shown on the chip
+    payload*: string   ## Prompt fragment injected when the chip is active
+    key*: string       ## Stable identity used to remember dismissals
+
+  ToolbarLayout* = object
+    modelBtn*: Rect
+    planBtn*: Rect
+    reasoningBtn*: Rect
+    moreBtn*: Rect
+    showModel*: bool
+    showPlan*: bool
+    showReasoning*: bool
+    showMore*: bool
+
   ChatMessage* = object
     role*: string
     content*: string
@@ -122,19 +161,28 @@ type
     lastBlinkTick*: int
     onSend*: proc(text: string)
     onNewSession*: proc()
+    onNewChat*: proc()
     onStop*: proc()
     onAgentMenu*: proc(x, y: int)
     onModelMenu*: proc(x, y: int)
     onPlanModeToggle*: proc()
     onVariantsMenu*: proc(x, y: int)
+    onMoreMenu*: proc(x, y: int)
     hoverAgentMenu*: bool
+    hoverNewChat*: bool
+    hoverAgentIdentity*: bool
+    hoverModelIdentity*: bool
+    hoverMoreMenu*: bool
     hoverSendButton*: bool
     hoverModelMenu*: bool
     hoverPlanMode*: bool
     hoverVariants*: bool
     hoverInput*: bool
+    hoverStarter*: int
+    hoverContextChipClose*: int
     placeholder*: string
     subtitle*: string
+    activeModelName*: string     ## Short model name shown in the composer toolbar.
     modelPreset*: string
     showModelControls*: bool
     showVariants*: bool          ## Show the reasoning-effort variants button (thinking-capable provider only).
@@ -142,6 +190,16 @@ type
     planMode*: bool
     userScrolledUp*: bool
     rightClickedMessageIndex*: int
+    starterPrompts*: seq[string]
+    contextChips*: seq[ContextChip]
+    dismissedContext: seq[string]
+    # Geometry cached by render for hit-testing header identity, starters and chips.
+    newChatBtnRect*: Rect
+    agentBtnRect*: Rect
+    headerAgentRect*: Rect
+    headerModelRect*: Rect
+    starterRects*: seq[Rect]
+    contextChipRects*: seq[Rect]
     # Composer layout / editing state
     composerHeight*: int         ## Current composer area height (grows with content).
     inputScrollTop*: int         ## First visible visual line when the composer scrolls.
@@ -184,24 +242,44 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     lastBlinkTick: 0,
     onSend: nil,
     onNewSession: nil,
+    onNewChat: nil,
     onStop: nil,
     onAgentMenu: nil,
     onModelMenu: nil,
     onPlanModeToggle: nil,
+    onVariantsMenu: nil,
+    onMoreMenu: nil,
     hoverAgentMenu: false,
+    hoverNewChat: false,
+    hoverAgentIdentity: false,
+    hoverModelIdentity: false,
+    hoverMoreMenu: false,
     hoverSendButton: false,
     hoverModelMenu: false,
     hoverPlanMode: false,
     hoverVariants: false,
     hoverInput: false,
+    hoverStarter: -1,
+    hoverContextChipClose: -1,
     placeholder: placeholder,
     subtitle: "",
+    activeModelName: "",
     modelPreset: "lightweight",
     showModelControls: false,
     showVariants: false,
     reasoningEffort: "high",
+    planMode: false,
     userScrolledUp: false,
     rightClickedMessageIndex: -1,
+    starterPrompts: @DefaultStarterPrompts,
+    contextChips: @[],
+    dismissedContext: @[],
+    newChatBtnRect: rect(0, 0, 0, 0),
+    agentBtnRect: rect(0, 0, 0, 0),
+    headerAgentRect: rect(0, 0, 0, 0),
+    headerModelRect: rect(0, 0, 0, 0),
+    starterRects: @[],
+    contextChipRects: @[],
     composerHeight: InputHeight,
     inputScrollTop: 0,
     inputLayout: TextLayout(lines: @[]),
@@ -459,19 +537,143 @@ proc paragraphBoundsAt(text: string, pos: int): tuple[startByte, endByte: int] =
 # Composer geometry
 # ---------------------------------------------------------------------------
 
+proc contextRowHeight(panel: AIPanel): int =
+  ## Extra band above the toolbar for context chips when the model toolbar is
+  ## present. Without the toolbar, chips reuse the existing top inset band.
+  if panel.showModelControls and panel.contextChips.len > 0:
+    ContextChipRowHeight
+  else:
+    0
+
+proc contextChipsTop(panel: AIPanel, area: Rect): int =
+  area.y + 4
+
+proc toolbarTop(panel: AIPanel, area: Rect): int =
+  area.y + panel.contextRowHeight + 4
+
 proc inputAreaBounds*(panel: AIPanel, bounds: Rect): Rect =
   rect(bounds.x, bounds.y + bounds.h - panel.composerHeight,
        bounds.w, panel.composerHeight)
 
 proc inputFieldBounds*(panel: AIPanel, bounds: Rect): Rect =
   let area = panel.inputAreaBounds(bounds)
-  rect(area.x + MessagePadding, area.y + ToolbarHeight + 6,
+  rect(area.x + MessagePadding, area.y + panel.contextRowHeight + ToolbarHeight + 6,
        max(0, bounds.w - MessagePadding * 2),
-       max(0, area.h - ToolbarHeight - 12))
+       max(0, area.h - panel.contextRowHeight - ToolbarHeight - 12))
 
 proc messagesAreaBounds*(panel: AIPanel, bounds: Rect): Rect =
   rect(bounds.x, bounds.y + HeaderHeight, bounds.w,
        max(0, bounds.h - HeaderHeight - panel.composerHeight))
+
+proc contextChipCloseRect*(chipRect: Rect): Rect =
+  rect(chipRect.x + chipRect.w - ContextChipPadX - ContextChipCloseSize,
+       chipRect.y + (chipRect.h - ContextChipCloseSize) div 2,
+       ContextChipCloseSize, ContextChipCloseSize)
+
+proc toolbarLayout*(panel: AIPanel, bounds: Rect): ToolbarLayout =
+  ## Responsive toolbar geometry shared by rendering and hit-testing.
+  ## Wide panels show every control; narrow panels fold secondary controls
+  ## (reasoning effort first, then Plan/Build) into an overflow menu.
+  result = ToolbarLayout()
+  if not panel.showModelControls:
+    return
+  let area = panel.inputAreaBounds(bounds)
+  let top = panel.toolbarTop(area)
+  let h = ToolbarHeight - 2
+  let innerW = max(0, bounds.w - MessagePadding * 2)
+  let x0 = bounds.x + MessagePadding
+  if innerW <= 0:
+    return
+  result.showModel = true
+  let fullW = ModelButtonMinWidth + ToolbarGap + PlanBuildWidth +
+              ToolbarGap + ReasoningButtonWidth
+  if panel.showVariants and innerW >= fullW:
+    let modelW = max(ModelButtonMinWidth,
+                     innerW - PlanBuildWidth - ReasoningButtonWidth - ToolbarGap * 2)
+    result.modelBtn = rect(x0, top, modelW, h)
+    result.planBtn = rect(result.modelBtn.x + modelW + ToolbarGap, top, PlanBuildWidth, h)
+    result.reasoningBtn = rect(result.planBtn.x + PlanBuildWidth + ToolbarGap, top,
+                               ReasoningButtonWidth, h)
+    result.showPlan = true
+    result.showReasoning = true
+  elif not panel.showVariants and innerW >= ModelButtonMinWidth + ToolbarGap + PlanBuildWidth:
+    let modelW = max(ModelButtonMinWidth, innerW - PlanBuildWidth - ToolbarGap)
+    result.modelBtn = rect(x0, top, modelW, h)
+    result.planBtn = rect(result.modelBtn.x + modelW + ToolbarGap, top, PlanBuildWidth, h)
+    result.showPlan = true
+  else:
+    # Narrow panel: give the model selector priority so the model name and
+    # preset stay readable, and fold secondary controls into overflow.
+    let modelW = max(0, innerW - OverflowButtonWidth - ToolbarGap)
+    result.modelBtn = rect(x0, top, modelW, h)
+    result.moreBtn = rect(result.modelBtn.x + modelW + ToolbarGap, top,
+                          OverflowButtonWidth, h)
+    result.showMore = true
+
+proc headerButtonRects(bounds: Rect): tuple[newChat, agent: Rect] =
+  let y = bounds.y + (HeaderHeight - HeaderButtonSize) div 2
+  let agent = rect(bounds.x + bounds.w - HeaderButtonRightPad - HeaderButtonSize,
+                   y, HeaderButtonSize, HeaderButtonSize)
+  let newChat = rect(agent.x - HeaderButtonGap - HeaderButtonSize,
+                     y, HeaderButtonSize, HeaderButtonSize)
+  (newChat, agent)
+
+proc starterPromptRects*(panel: AIPanel, bounds: Rect): seq[Rect] =
+  ## Geometry of the clickable starter prompt cards in the empty state.
+  result = @[]
+  if panel.messages.len > 0 or panel.isStreaming:
+    return
+  let area = panel.messagesAreaBounds(bounds)
+  let w = max(0, min(area.w - 32, 420))
+  if w <= 0:
+    return
+  let x = area.x + (area.w - w) div 2
+  var y = area.y + 74
+  for prompt in panel.starterPrompts:
+    if y + StarterPromptHeight > area.y + area.h - 8:
+      break
+    result.add(rect(x, y, w, StarterPromptHeight))
+    y += StarterPromptHeight + StarterPromptGap
+
+proc starterPromptAt(panel: AIPanel, bounds: Rect, x, y: int): int =
+  for i, r in panel.starterRects:
+    if r.contains(point(x, y)):
+      return i
+  -1
+
+proc contextChipRectsForRender(panel: AIPanel, bounds: Rect, font: Font): seq[Rect] =
+  result = @[]
+  let count = panel.contextChips.len
+  if count == 0:
+    return
+  let area = panel.inputAreaBounds(bounds)
+  let top = panel.contextChipsTop(area)
+  var x = bounds.x + MessagePadding
+  let maxX = bounds.x + bounds.w - MessagePadding
+  for i, chip in panel.contextChips:
+    let remainingCount = count - i
+    let avail = maxX - x
+    let share = (avail - ContextChipGap * (remainingCount - 1)) div remainingCount
+    if share < ContextChipMinWidth:
+      break
+    let labelW = font.measureText(chip.label).w
+    let wantedW = ContextChipPadX + labelW + 4 + ContextChipCloseSize + ContextChipPadX
+    let w = min(wantedW, share)
+    result.add(rect(x, top, w, ContextChipHeight))
+    x += w + ContextChipGap
+
+proc contextChipCloseAt(panel: AIPanel, x, y: int): int =
+  for i, r in panel.contextChipRects:
+    if contextChipCloseRect(r).contains(point(x, y)):
+      return i
+  -1
+
+proc contextChipBodyAt(panel: AIPanel, x, y: int): int =
+  for i, r in panel.contextChipRects:
+    if r.contains(point(x, y)):
+      return i
+  -1
+
 
 proc sendButtonBounds(field: Rect): Rect =
   rect(field.x + field.w - SendButtonSize - SendButtonInset,
@@ -510,7 +712,7 @@ proc refreshInputLayout(panel: AIPanel, font: Font, maxW: int) =
     rebuilt = true
   panel.lastLineHeight = lineH
   let lineCount = max(1, panel.inputLayout.lines.len)
-  let needed = InputChrome + max(MinInnerHeight, lineCount * lineH)
+  let needed = InputChrome + panel.contextRowHeight + max(MinInnerHeight, lineCount * lineH)
   panel.composerHeight = clamp(needed, InputHeight, MaxInputHeight)
   let visible = panel.visibleInputLines()
   let maxTop = max(0, lineCount - visible)
@@ -582,6 +784,49 @@ proc redoInput(panel: AIPanel): bool =
   panel.lastEditCoalesce = false
   true
 
+proc setContextChips*(panel: AIPanel, chips: seq[ContextChip]) =
+  ## Sync the current editor context into removable composer chips. Chips the
+  ## user dismissed stay hidden until the underlying context changes or the
+  ## user sends a message.
+  var effective: seq[ContextChip] = @[]
+  for chip in chips:
+    var key = chip.key
+    if key.len == 0:
+      key = chip.kind & "|" & chip.payload
+    if key notin panel.dismissedContext:
+      var c = chip
+      c.key = key
+      effective.add(c)
+  var changed = effective.len != panel.contextChips.len
+  if not changed:
+    for i in 0 ..< effective.len:
+      if effective[i].key != panel.contextChips[i].key or
+         effective[i].label != panel.contextChips[i].label or
+         effective[i].payload != panel.contextChips[i].payload:
+        changed = true
+        break
+  if changed:
+    panel.contextChips = effective
+    panel.contextChipRects = @[]
+    panel.layoutValid = false
+    if panel.layoutWidth > 0:
+      panel.ensureInputLayout()
+
+proc dismissContextChip*(panel: AIPanel, index: int) =
+  if index < 0 or index >= panel.contextChips.len:
+    return
+  let key = panel.contextChips[index].key
+  if key.len > 0 and key notin panel.dismissedContext:
+    panel.dismissedContext.add(key)
+  panel.contextChips.delete(index)
+  panel.contextChipRects = @[]
+  panel.layoutValid = false
+  if panel.layoutWidth > 0:
+    panel.ensureInputLayout()
+
+proc clearContextDismissals*(panel: AIPanel) =
+  panel.dismissedContext.setLen(0)
+
 proc resetInputEditingState(panel: AIPanel) =
   panel.undoStack.setLen(0)
   panel.redoStack.setLen(0)
@@ -615,6 +860,9 @@ proc sendCurrentMessage*(panel: AIPanel) =
   panel.invalidateBubbleCache()
   if panel.onSend != nil:
     panel.onSend(text)
+  # Context chips are per-message; cleared dismissals let them reappear for the
+  # next prompt once the app syncs the current editor context.
+  panel.clearContextDismissals()
 
 proc clearChat*(panel: AIPanel) =
   panel.messages = @[]
@@ -627,6 +875,7 @@ proc clearChat*(panel: AIPanel) =
   panel.selectionEnd = 0
   panel.userScrolledUp = false
   panel.rightClickedMessageIndex = -1
+  panel.dismissedContext.setLen(0)
   panel.resetInputEditingState()
 
 proc appendText*(panel: AIPanel, chunk: string) =
@@ -1246,6 +1495,8 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
   if e.kind == MouseDownEvent:
     let area = panel.inputAreaBounds(bounds)
     let field = panel.inputFieldBounds(bounds)
+    let tool = panel.toolbarLayout(bounds)
+    let headerBtns = headerButtonRects(bounds)
 
     # Send/Stop button: inside input box, bottom-right overflow
     let sendBtnBounds = sendButtonBounds(field)
@@ -1257,41 +1508,72 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
         panel.sendCurrentMessage()
       return true
 
-    # Agent menu button: switch provider/agent and start a fresh session
-    let iconBtnSize = 28
-    let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
-    let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
-    let iconBtnBounds = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize)
-    if e.button == LeftButton and iconBtnBounds.contains(point(e.x, e.y)):
+    # Header: New Chat (left button) and agent menu (right button).
+    if e.button == LeftButton and headerBtns.newChat.contains(point(e.x, e.y)):
+      if panel.onNewChat != nil:
+        panel.onNewChat()
+      elif panel.onNewSession != nil:
+        panel.onNewSession()
+      return true
+    if e.button == LeftButton and headerBtns.agent.contains(point(e.x, e.y)):
       if panel.onAgentMenu != nil:
         panel.onAgentMenu(e.x, e.y)
       return true
 
-    # Model selection dropdown above input box (unified preset/model picker)
-    if panel.showModelControls:
-      let toolbarY = area.y + 4
-      let modelBtnBounds = rect(bounds.x + MessagePadding, toolbarY, ModelButtonWidth, ToolbarHeight - 2)
-      if e.button == LeftButton and modelBtnBounds.contains(point(e.x, e.y)):
+    # Clickable agent / model identity text in the header.
+    if e.button == LeftButton:
+      if panel.headerModelRect.w > 0 and
+         panel.headerModelRect.contains(point(e.x, e.y)) and panel.showModelControls:
         if panel.onModelMenu != nil:
           panel.onModelMenu(e.x, e.y)
         return true
+      if panel.headerAgentRect.w > 0 and
+         panel.headerAgentRect.contains(point(e.x, e.y)):
+        if panel.onAgentMenu != nil:
+          panel.onAgentMenu(e.x, e.y)
+        return true
 
-      # Plan/Build toggle (next to model selector)
-      let toggleW = 72
-      let toggleH = ToolbarHeight - 2
-      let toggleX = modelBtnBounds.x + modelBtnBounds.w + 8
-      if e.button == LeftButton and rect(toggleX, toolbarY, toggleW, toggleH).contains(point(e.x, e.y)):
+    # Context chip close buttons (and chip body consumes the click).
+    if e.button == LeftButton:
+      let closeIdx = panel.contextChipCloseAt(e.x, e.y)
+      if closeIdx >= 0:
+        panel.dismissContextChip(closeIdx)
+        return true
+      if panel.contextChipBodyAt(e.x, e.y) >= 0:
+        return true
+
+    # Responsive toolbar controls.
+    if tool.showModel and e.button == LeftButton:
+      if tool.modelBtn.contains(point(e.x, e.y)):
+        if panel.onModelMenu != nil:
+          panel.onModelMenu(e.x, e.y)
+        return true
+      if tool.showPlan and tool.planBtn.contains(point(e.x, e.y)):
         if panel.onPlanModeToggle != nil:
           panel.onPlanModeToggle()
         return true
+      if tool.showReasoning and tool.reasoningBtn.contains(point(e.x, e.y)):
+        if panel.onVariantsMenu != nil:
+          panel.onVariantsMenu(e.x, e.y)
+        return true
+      if tool.showMore and tool.moreBtn.contains(point(e.x, e.y)):
+        if panel.onMoreMenu != nil:
+          panel.onMoreMenu(e.x, e.y)
+        return true
 
-      # Variants (reasoning-effort) menu, after the Plan/Build toggle
-      if panel.showVariants and e.button == LeftButton:
-        let varX = toggleX + toggleW + 8
-        if rect(varX, toolbarY, VariantsButtonWidth, toggleH).contains(point(e.x, e.y)):
-          if panel.onVariantsMenu != nil:
-            panel.onVariantsMenu(e.x, e.y)
-          return true
+    # Empty-state starter prompt cards.
+    if e.button == LeftButton:
+      let starterIdx = panel.starterPromptAt(bounds, e.x, e.y)
+      if starterIdx >= 0 and starterIdx < panel.starterPrompts.len:
+        panel.inputText = panel.starterPrompts[starterIdx]
+        panel.cursorPos = panel.inputText.len
+        panel.selectionStart = panel.cursorPos
+        panel.selectionEnd = panel.cursorPos
+        panel.focused = true
+        panel.resetInputEditingState()
+        panel.resetInputBlink()
+        panel.lastEditCoalesce = false
+        return true
 
     if e.button == LeftButton and field.contains(point(e.x, e.y)):
       panel.focused = true
@@ -1320,7 +1602,7 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
       panel.ensureCaretVisible()
       return true
 
-    let inputContentTop = if panel.showModelControls: area.y + ToolbarHeight else: area.y
+    let inputContentTop = area.y
     if e.y >= inputContentTop:
       panel.focused = true
       panel.cursorVisible = true
@@ -1339,32 +1621,22 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
       panel.resetInputBlink()
       panel.ensureCaretVisible()
       return true
-    let area = panel.inputAreaBounds(bounds)
-    let iconBtnSize = 28
-    let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
-    let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
-    panel.hoverAgentMenu = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize).contains(point(e.x, e.y))
-    panel.hoverModelMenu = false
-    panel.hoverVariants = false
-    panel.hoverInput = false
-    if panel.showModelControls:
-      let toolbarY = area.y + 4
-      let modelBtnBounds = rect(bounds.x + MessagePadding, toolbarY, ModelButtonWidth, ToolbarHeight - 2)
-      panel.hoverModelMenu = modelBtnBounds.contains(point(e.x, e.y))
-      # Plan/Build toggle hover
-      let toggleW = 72
-      let toggleH = ToolbarHeight - 2
-      let toggleX = modelBtnBounds.x + modelBtnBounds.w + 8
-      panel.hoverPlanMode = rect(toggleX, toolbarY, toggleW, toggleH).contains(point(e.x, e.y))
-      # Variants button hover
-      panel.hoverVariants = panel.showVariants and
-        rect(toggleX + toggleW + 8, toolbarY, VariantsButtonWidth, toggleH).contains(point(e.x, e.y))
-      # Input text area starts below the model toolbar
-      panel.hoverInput = e.y >= area.y + ToolbarHeight
-    else:
-      panel.hoverInput = e.y >= area.y
     let field = panel.inputFieldBounds(bounds)
-    panel.hoverSendButton = sendButtonBounds(field).contains(point(e.x, e.y))
+    let tool = panel.toolbarLayout(bounds)
+    let headerBtns = headerButtonRects(bounds)
+    let pt = point(e.x, e.y)
+    panel.hoverNewChat = headerBtns.newChat.contains(pt)
+    panel.hoverAgentMenu = headerBtns.agent.contains(pt)
+    panel.hoverAgentIdentity = panel.headerAgentRect.w > 0 and panel.headerAgentRect.contains(pt)
+    panel.hoverModelIdentity = panel.headerModelRect.w > 0 and panel.headerModelRect.contains(pt)
+    panel.hoverModelMenu = tool.showModel and tool.modelBtn.contains(pt)
+    panel.hoverPlanMode = tool.showPlan and tool.planBtn.contains(pt)
+    panel.hoverVariants = tool.showReasoning and tool.reasoningBtn.contains(pt)
+    panel.hoverMoreMenu = tool.showMore and tool.moreBtn.contains(pt)
+    panel.hoverInput = e.y >= field.y - InputPaddingY
+    panel.hoverSendButton = sendButtonBounds(field).contains(pt)
+    panel.hoverContextChipClose = panel.contextChipCloseAt(e.x, e.y)
+    panel.hoverStarter = panel.starterPromptAt(bounds, e.x, e.y)
     return true
 
   if e.kind == MouseUpEvent:
@@ -1550,31 +1822,67 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   # Header
   fillRect(rect(bounds.x, bounds.y, bounds.w, HeaderHeight), headerBg)
   fillRect(rect(bounds.x, bounds.y + HeaderHeight - 1, bounds.w, 1), borderC)
-  let iconBtnSize = 28
-  let iconBtnX = bounds.x + bounds.w - iconBtnSize - 8
-  let iconBtnY = bounds.y + (HeaderHeight - iconBtnSize) div 2
-  let iconBtnBounds = rect(iconBtnX, iconBtnY, iconBtnSize, iconBtnSize)
+  let headerBtns = headerButtonRects(bounds)
+  panel.newChatBtnRect = headerBtns.newChat
+  panel.agentBtnRect = headerBtns.agent
   let headerTextY = bounds.y + (HeaderHeight - fm.lineHeight) div 2
   let titleFont = styledFont(font, {FontStyle.bold})
   let titleText = "AI Chat"
   let titleW = titleFont.measureText(titleText).w
-  discard titleFont.drawText(bounds.x + 12, headerTextY, titleText, textC,
-                             color(0, 0, 0, 0))
-  if panel.subtitle.len > 0:
-    let subtitleRight = iconBtnX - 8
-    let subtitleMaxW = subtitleRight - (bounds.x + 12 + titleW + 16)
-    if subtitleMaxW > 0:
-      let subtitle = truncateToWidth(panel.subtitle, font, subtitleMaxW)
-      if subtitle.len > 0:
-        let subtitleW = font.measureText(subtitle).w
-        discard font.drawText(subtitleRight - subtitleW, headerTextY,
-                              subtitle, textMuted, color(0, 0, 0, 0))
+  let showTitle = bounds.w >= 240
+  if showTitle:
+    discard titleFont.drawText(bounds.x + 12, headerTextY, titleText, textC,
+                               color(0, 0, 0, 0))
 
-  # Header buttons
-  # Agent menu icon button (soft hover fill, consistent with other icon buttons)
+  # Clickable agent / model identity in the header. The subtitle is split at
+  # the " — " separator: the agent part opens the agent menu, the model part
+  # opens the model picker (built-in agent).
+  panel.headerAgentRect = rect(0, 0, 0, 0)
+  panel.headerModelRect = rect(0, 0, 0, 0)
+  let identityX = bounds.x + (if showTitle: 12 + titleW + 12 else: 12)
+  let identityRight = headerBtns.newChat.x - 8
+  let identityMaxW = max(0, identityRight - identityX)
+  if panel.subtitle.len > 0 and identityMaxW > 0:
+    let sepIdx = panel.subtitle.find(" — ")
+    let agentName = if sepIdx >= 0: panel.subtitle[0 ..< sepIdx] else: panel.subtitle
+    let modelName = if sepIdx >= 0: panel.subtitle[sepIdx + 3 .. ^1] else: ""
+    let agentPart = truncateToWidth(agentName, font, identityMaxW)
+    var modelPart = ""
+    var sepText = ""
+    if agentPart.len > 0:
+      let agentW = font.measureText(agentPart).w
+      let sepW = font.measureText(" · ").w
+      if modelName.len > 0 and identityMaxW - agentW - sepW > 0:
+        let candidate = truncateToWidth(modelName, font, identityMaxW - agentW - sepW)
+        if candidate.len > 0:
+          modelPart = candidate
+          sepText = " · "
+      panel.headerAgentRect = rect(identityX, bounds.y, agentW, HeaderHeight)
+      if modelPart.len > 0:
+        let sepDrawnW = font.measureText(sepText).w
+        let modelX = identityX + agentW + sepDrawnW
+        panel.headerModelRect = rect(modelX, bounds.y,
+                                     font.measureText(modelPart).w, HeaderHeight)
+      if panel.hoverAgentIdentity:
+        fillRect(panel.headerAgentRect, bgHover)
+      if panel.hoverModelIdentity and panel.headerModelRect.w > 0:
+        fillRect(panel.headerModelRect, bgHover)
+      discard font.drawText(identityX, headerTextY, agentPart, textC,
+                            color(0, 0, 0, 0))
+      if modelPart.len > 0:
+        let sepX = identityX + agentW
+        discard font.drawText(sepX, headerTextY, sepText, textMuted,
+                              color(0, 0, 0, 0))
+        discard font.drawText(panel.headerModelRect.x, headerTextY, modelPart,
+                              textMuted, color(0, 0, 0, 0))
+
+  # Header buttons: New Chat (+) and agent menu (chevron).
+  if panel.hoverNewChat:
+    fillRect(headerBtns.newChat, bgHover)
+  drawIconCentered(iiAdd, headerBtns.newChat)
   if panel.hoverAgentMenu:
-    fillRect(iconBtnBounds, bgHover)
-  drawIconCentered(iiAdd, iconBtnBounds)
+    fillRect(headerBtns.agent, bgHover)
+  drawIconCentered(iiChevronDown, headerBtns.agent)
 
   # Messages area
   let messagesBounds = panel.messagesAreaBounds(bounds)
@@ -1583,6 +1891,41 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
 
   # Clip messages area
   setClipRect(messagesBounds)
+
+  # Empty state: heading, three actionable starter prompts and composer hint.
+  panel.starterRects = panel.starterPromptRects(bounds)
+  if panel.messages.len == 0 and not panel.isStreaming:
+    let emptyTitleFont = styledFont(font, {FontStyle.bold})
+    let emptyX = messagesBounds.x + 16
+    let maxTextW = max(0, messagesBounds.w - 32)
+    discard emptyTitleFont.drawText(emptyX, messagesY + 16, "How can I help?",
+                                    textC, color(0, 0, 0, 0))
+    let subline = truncateToWidth("Ask about your code, or start with one of these:",
+                                  font, maxTextW)
+    discard font.drawText(emptyX, messagesY + 16 + fm.lineHeight + 4, subline,
+                          textMuted, color(0, 0, 0, 0))
+    for i, r in panel.starterRects:
+      let hovered = panel.hoverStarter == i
+      fillRect(r, if hovered: bgHover else: headerBg)
+      let cardBorder = if hovered: accentC else: borderC
+      fillRect(rect(r.x, r.y, r.w, 1), cardBorder)
+      fillRect(rect(r.x, r.y + r.h - 1, r.w, 1), cardBorder)
+      fillRect(rect(r.x, r.y, 1, r.h), cardBorder)
+      fillRect(rect(r.x + r.w - 1, r.y, 1, r.h), cardBorder)
+      if i < panel.starterPrompts.len:
+        let label = truncateToWidth(panel.starterPrompts[i], font,
+                                    max(0, r.w - StarterPromptPadX * 2))
+        let ty = r.y + (r.h - fm.lineHeight) div 2
+        discard font.drawText(r.x + StarterPromptPadX, ty, label,
+                              if hovered: textC else: textMuted,
+                              color(0, 0, 0, 0))
+    if panel.starterRects.len > 0:
+      let hintY = min(messagesY + messagesH - fm.lineHeight - 8,
+                      panel.starterRects[^1].y + panel.starterRects[^1].h + 12)
+      let hint = truncateToWidth("Enter to send · Shift+Enter for new line",
+                                 font, maxTextW)
+      discard font.drawText(emptyX, hintY, hint, textMuted,
+                            color(0, 0, 0, 0))
 
   # Compute layouts
   let bubbles = computeBubbleLayouts(panel, font, bounds)
@@ -1661,86 +2004,115 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
   fillRect(areaBounds, bg)
   fillRect(rect(bounds.x, inputY, bounds.w, 1), borderC)
 
-  # Model selector dropdown above input box (built-in agent only)
+  # Removable context chips above the composer (#57).
+  panel.contextChipRects = contextChipRectsForRender(panel, bounds, font)
+  for i, chip in panel.contextChips:
+    if i >= panel.contextChipRects.len:
+      break
+    let chipRect = panel.contextChipRects[i]
+    let closeRect = contextChipCloseRect(chipRect)
+    let hoveredClose = panel.hoverContextChipClose == i
+    fillRect(chipRect, headerBg)
+    fillRect(rect(chipRect.x, chipRect.y, chipRect.w, 1), borderC)
+    fillRect(rect(chipRect.x, chipRect.y + chipRect.h - 1, chipRect.w, 1), borderC)
+    fillRect(rect(chipRect.x, chipRect.y, 1, chipRect.h), borderC)
+    fillRect(rect(chipRect.x + chipRect.w - 1, chipRect.y, 1, chipRect.h), borderC)
+    let labelMaxW = max(0, closeRect.x - (chipRect.x + ContextChipPadX) - 4)
+    let label = truncateToWidth(chip.label, font, labelMaxW)
+    let chipTextY = chipRect.y + (chipRect.h - fm.lineHeight) div 2
+    discard font.drawText(chipRect.x + ContextChipPadX, chipTextY, label,
+                          textMuted, color(0, 0, 0, 0))
+    if hoveredClose:
+      fillRect(closeRect, bgHover)
+    let closeGlyph = "×"
+    let glyphW = font.measureText(closeGlyph).w
+    discard font.drawText(closeRect.x + (closeRect.w - glyphW) div 2,
+                          closeRect.y + (closeRect.h - fm.lineHeight) div 2,
+                          closeGlyph, if hoveredClose: textC else: textMuted,
+                          color(0, 0, 0, 0))
+
+  # Model selector dropdown above input box (built-in agent only). Controls
+  # fold into the overflow menu when the panel is too narrow (#60).
   if panel.showModelControls:
-    let toolbarY = inputY + 4
-    let modelBtnBounds = rect(bounds.x + MessagePadding, toolbarY, ModelButtonWidth, ToolbarHeight - 2)
-    let preset = panel.modelPreset.toLowerAscii()
-    let modelLabel = case preset
-      of "auto": "Auto"
-      of "heavyweight": "Heavy"
-      else: "Light"
-    # Color-coded status dot identifies the active preset at a glance
-    let dotColor = case preset
-      of "auto": currentTheme.getColor(tcInfo)
-      of "heavyweight": currentTheme.getColor(tcWarning)
-      else: currentTheme.getColor(tcSuccess)
+    let tool = panel.toolbarLayout(bounds)
+    if tool.showModel:
+      let modelBtnBounds = tool.modelBtn
+      let preset = panel.modelPreset.toLowerAscii()
+      let modelLabel = case preset
+        of "auto": "Auto"
+        of "heavyweight": "Heavy"
+        else: "Light"
+      let modelName = if panel.activeModelName.len > 0:
+          panel.activeModelName
+        else:
+          let sepIdx = panel.subtitle.find(" / ")
+          if sepIdx >= 0: panel.subtitle[sepIdx + 3 .. ^1] else: ""
+      let displayLabel = if modelName.len > 0:
+          modelName & " · " & modelLabel
+        else:
+          modelLabel
+      let dotColor = case preset
+        of "auto": currentTheme.getColor(tcInfo)
+        of "heavyweight": currentTheme.getColor(tcWarning)
+        else: currentTheme.getColor(tcSuccess)
+      let btnBg = if panel.hoverModelMenu: currentTheme.getColor(tcSurfaceHover) else: headerBg
+      fillRect(modelBtnBounds, btnBg)
+      let modelBtnBorderC = if panel.hoverModelMenu: accentC else: borderC
+      fillRect(rect(modelBtnBounds.x, modelBtnBounds.y, modelBtnBounds.w, 1), modelBtnBorderC)
+      fillRect(rect(modelBtnBounds.x, modelBtnBounds.y + modelBtnBounds.h - 1, modelBtnBounds.w, 1), modelBtnBorderC)
+      fillRect(rect(modelBtnBounds.x, modelBtnBounds.y, 1, modelBtnBounds.h), modelBtnBorderC)
+      fillRect(rect(modelBtnBounds.x + modelBtnBounds.w - 1, modelBtnBounds.y, 1, modelBtnBounds.h), modelBtnBorderC)
+      let textY = modelBtnBounds.y + (modelBtnBounds.h - fm.lineHeight) div 2
+      let dotCx = modelBtnBounds.x + 11
+      let dotCy = modelBtnBounds.y + modelBtnBounds.h div 2
+      fillRect(rect(dotCx - 2, dotCy - 2, 4, 4), dotColor)
+      let sepX = modelBtnBounds.x + modelBtnBounds.w - 20
+      let labelX = modelBtnBounds.x + 18
+      let shownLabel = truncateToWidth(displayLabel, font,
+                                       max(0, sepX - labelX - 4))
+      discard font.drawText(labelX, textY, shownLabel, textC, color(0, 0, 0, 0))
+      fillRect(rect(sepX, modelBtnBounds.y + 4, 1, modelBtnBounds.h - 8), borderC)
+      drawIconCentered(iiChevronDown, rect(sepX + 2, modelBtnBounds.y, 16, modelBtnBounds.h))
 
-    # Background: subtle hover fill makes the control feel interactive
-    let btnBg = if panel.hoverModelMenu: currentTheme.getColor(tcSurfaceHover) else: headerBg
-    fillRect(modelBtnBounds, btnBg)
-    # Border: accent on hover, normal border otherwise
-    let modelBtnBorderC = if panel.hoverModelMenu: accentC else: borderC
-    fillRect(rect(modelBtnBounds.x, modelBtnBounds.y, modelBtnBounds.w, 1), modelBtnBorderC)
-    fillRect(rect(modelBtnBounds.x, modelBtnBounds.y + modelBtnBounds.h - 1, modelBtnBounds.w, 1), modelBtnBorderC)
-    fillRect(rect(modelBtnBounds.x, modelBtnBounds.y, 1, modelBtnBounds.h), modelBtnBorderC)
-    fillRect(rect(modelBtnBounds.x + modelBtnBounds.w - 1, modelBtnBounds.y, 1, modelBtnBounds.h), modelBtnBorderC)
+    if tool.showPlan:
+      let toggleBounds = tool.planBtn
+      let toggleW = toggleBounds.w
+      let toggleH = toggleBounds.h
+      let halfW = toggleW div 2
+      fillRect(toggleBounds, if panel.hoverPlanMode: currentTheme.getColor(tcSurfaceHover) else: headerBg)
+      # Stronger active segment: accent-tinted fill plus accent underline so the
+      # active mode is distinct from hover.
+      let activeBg = color(accentC.r, accentC.g, accentC.b, 55)
+      let activeRect = if panel.planMode:
+          rect(toggleBounds.x, toggleBounds.y, halfW, toggleH)
+        else:
+          rect(toggleBounds.x + halfW, toggleBounds.y, toggleW - halfW, toggleH)
+      fillRect(activeRect, activeBg)
+      fillRect(rect(activeRect.x, activeRect.y + toggleH - 2, activeRect.w, 2), accentC)
+      let toggleBorderC = if panel.hoverPlanMode: accentC else: borderC
+      fillRect(rect(toggleBounds.x, toggleBounds.y, toggleBounds.w, 1), toggleBorderC)
+      fillRect(rect(toggleBounds.x, toggleBounds.y + toggleBounds.h - 1, toggleBounds.w, 1), toggleBorderC)
+      fillRect(rect(toggleBounds.x, toggleBounds.y, 1, toggleBounds.h), toggleBorderC)
+      fillRect(rect(toggleBounds.x + toggleBounds.w - 1, toggleBounds.y, 1, toggleBounds.h), toggleBorderC)
+      let pad = 4
+      let labelY = toggleBounds.y + (toggleBounds.h - fm.lineHeight) div 2
+      let activeFont = styledFont(font, {FontStyle.bold})
+      let planLabel = "Plan"
+      let buildLabel = "Build"
+      let planLabelW = activeFont.measureText(planLabel).w
+      let buildLabelW = activeFont.measureText(buildLabel).w
+      let activeLabel = currentTheme.getColor(tcText)
+      let leftFont = if panel.planMode: activeFont else: font
+      let rightFont = if panel.planMode: font else: activeFont
+      let leftLabelColor = if panel.planMode: activeLabel else: textMuted
+      let rightLabelColor = if panel.planMode: textMuted else: activeLabel
+      discard leftFont.drawText(toggleBounds.x + pad + (halfW - pad * 2 - planLabelW) div 2,
+                                labelY, planLabel, leftLabelColor, color(0, 0, 0, 0))
+      discard rightFont.drawText(toggleBounds.x + halfW + pad + (halfW - pad * 2 - buildLabelW) div 2,
+                                 labelY, buildLabel, rightLabelColor, color(0, 0, 0, 0))
 
-    let textY = modelBtnBounds.y + (modelBtnBounds.h - fm.lineHeight) div 2
-
-    # Status dot (left)
-    let dotCx = modelBtnBounds.x + 12
-    let dotCy = modelBtnBounds.y + modelBtnBounds.h div 2
-    fillRect(rect(dotCx - 2, dotCy - 2, 4, 4), dotColor)
-
-    # Label
-    discard font.drawText(modelBtnBounds.x + 20, textY, modelLabel, textC, color(0, 0, 0, 0))
-
-    # Vertical separator before the chevron (dropdown affordance)
-    let sepX = modelBtnBounds.x + modelBtnBounds.w - 22
-    fillRect(rect(sepX, modelBtnBounds.y + 4, 1, modelBtnBounds.h - 8), borderC)
-
-    # Chevron-down icon (the dropdown arrow)
-    drawIconCentered(iiChevronDown, rect(sepX + 2, modelBtnBounds.y, 18, modelBtnBounds.h))
-
-    # Plan/Build toggle button (next to model selector)
-    let toggleW = 72
-    let toggleH = ToolbarHeight - 2
-    let toggleX = modelBtnBounds.x + modelBtnBounds.w + 8
-    let toggleBounds = rect(toggleX, toolbarY, toggleW, toggleH)
-    let toggleBg = if panel.hoverPlanMode: currentTheme.getColor(tcSurfaceHover) else: headerBg
-    fillRect(toggleBounds, toggleBg)
-    # Active side highlight (neutral surface, not the blue accent)
-    let halfW = toggleW div 2
-    let activeBg = currentTheme.getColor(tcSurfaceHover)
-    if panel.planMode:
-      fillRect(rect(toggleBounds.x, toggleBounds.y, halfW, toggleBounds.h), activeBg)
-    else:
-      fillRect(rect(toggleBounds.x + halfW, toggleBounds.y, toggleW - halfW, toggleBounds.h), activeBg)
-    # Border on top so the (hover) border spans the full toggle, not just one half
-    let toggleBorderC = if panel.hoverPlanMode: accentC else: borderC
-    fillRect(rect(toggleBounds.x, toggleBounds.y, toggleBounds.w, 1), toggleBorderC)
-    fillRect(rect(toggleBounds.x, toggleBounds.y + toggleBounds.h - 1, toggleBounds.w, 1), toggleBorderC)
-    fillRect(rect(toggleBounds.x, toggleBounds.y, 1, toggleBounds.h), toggleBorderC)
-    fillRect(rect(toggleBounds.x + toggleBounds.w - 1, toggleBounds.y, 1, toggleBounds.h), toggleBorderC)
-    # Labels with horizontal padding
-    let pad = 4
-    let labelY = toggleBounds.y + (toggleBounds.h - fm.lineHeight) div 2
-    let planLabel = "Plan"
-    let buildLabel = "Build"
-    let planLabelW = font.measureText(planLabel).w
-    let buildLabelW = font.measureText(buildLabel).w
-    let activeLabel = currentTheme.getColor(tcText)
-    let leftLabelColor = if panel.planMode: activeLabel else: textMuted
-    let rightLabelColor = if panel.planMode: textMuted else: activeLabel
-    discard font.drawText(toggleBounds.x + pad + (halfW - pad * 2 - planLabelW) div 2, labelY, planLabel, leftLabelColor, color(0, 0, 0, 0))
-    discard font.drawText(toggleBounds.x + halfW + pad + (halfW - pad * 2 - buildLabelW) div 2, labelY, buildLabel, rightLabelColor, color(0, 0, 0, 0))
-
-    # Variants (reasoning-effort) button, after the Plan/Build toggle. Shown only
-    # for thinking-capable providers; opens a menu to pick the effort variant.
-    if panel.showVariants:
-      let varX = toggleBounds.x + toggleW + 8
-      let varBounds = rect(varX, toolbarY, VariantsButtonWidth, toggleH)
+    if tool.showReasoning:
+      let varBounds = tool.reasoningBtn
       let varBg = if panel.hoverVariants: currentTheme.getColor(tcSurfaceHover) else: headerBg
       fillRect(varBounds, varBg)
       let varBorderC = if panel.hoverVariants: accentC else: borderC
@@ -1749,10 +2121,28 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
       fillRect(rect(varBounds.x, varBounds.y, 1, varBounds.h), varBorderC)
       fillRect(rect(varBounds.x + varBounds.w - 1, varBounds.y, 1, varBounds.h), varBorderC)
       let effLabel = capitalizeAscii(if panel.reasoningEffort.len > 0: panel.reasoningEffort else: "high")
-      # Brain glyph prefix hints this is the thinking control.
-      let varText = "◇ " & effLabel
+      let varText = truncateToWidth("Reasoning: " & effLabel, font, max(0, varBounds.w - 8))
       let varTextW = font.measureText(varText).w
-      discard font.drawText(varBounds.x + (VariantsButtonWidth - varTextW) div 2, labelY, varText, textMuted, color(0, 0, 0, 0))
+      let varLabelY = varBounds.y + (varBounds.h - fm.lineHeight) div 2
+      discard font.drawText(varBounds.x + (varBounds.w - varTextW) div 2, varLabelY,
+                            varText, if panel.hoverVariants: textC else: textMuted,
+                            color(0, 0, 0, 0))
+
+    if tool.showMore:
+      let moreBounds = tool.moreBtn
+      let moreBg = if panel.hoverMoreMenu: currentTheme.getColor(tcSurfaceHover) else: headerBg
+      fillRect(moreBounds, moreBg)
+      let moreBorderC = if panel.hoverMoreMenu: accentC else: borderC
+      fillRect(rect(moreBounds.x, moreBounds.y, moreBounds.w, 1), moreBorderC)
+      fillRect(rect(moreBounds.x, moreBounds.y + moreBounds.h - 1, moreBounds.w, 1), moreBorderC)
+      fillRect(rect(moreBounds.x, moreBounds.y, 1, moreBounds.h), moreBorderC)
+      fillRect(rect(moreBounds.x + moreBounds.w - 1, moreBounds.y, 1, moreBounds.h), moreBorderC)
+      let dots = "..."
+      let dotsW = font.measureText(dots).w
+      let dotsY = moreBounds.y + (moreBounds.h - fm.lineHeight) div 2
+      discard font.drawText(moreBounds.x + (moreBounds.w - dotsW) div 2, dotsY,
+                            dots, if panel.hoverMoreMenu: textC else: textMuted,
+                            color(0, 0, 0, 0))
 
   let inputBounds = panel.inputFieldBounds(bounds)
   # Darker inset field so it (and the send button inside it) stand out from the panel

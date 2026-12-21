@@ -405,4 +405,110 @@ block:
   app.contextMenu.hide()
   app.aiPanelVisible = false
 
+# --- AI chat context chips, New Chat and agent switching (#57/#60) ----------
+block:
+  app.uiFont = app.font
+  if app.contextMenu == nil:
+    app.contextMenu = newContextMenu(app.uiFont)
+  app.aiPanelVisible = true
+  app.config.aiAgent = "builtin"
+  app.aiPanel.showModelControls = true
+  app.aiPanel.showVariants = true
+  app.aiPanel.clearChat()
+  app.aiPanel.clearContextDismissals()
+  let cl = computeLayout(app.width, app.height, app.sidebarVisible,
+                         app.showTerminal, app.terminalHeight,
+                         app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
+  let cel = app.editorLayoutFor(cl.editor)
+  let panelBounds = cl.rightPanel
+
+  # Context chips mirror file/cursor/selection and the prompt honors removals.
+  app.currentBuffer = idx
+  app.buffers[idx].ed.setText("alpha beta\nsecond line")
+  discard app.buffers[idx].ed.handleInput(Event(kind: KeyDownEvent, key: KeyA,
+    mods: {CtrlPressed}), rect(0, 0, 400, 200), true)
+  check(app.buffers[idx].ed.hasSelection(),
+        "editor select-all prepared context selection")
+  app.refreshAiContextChips()
+  var kinds: seq[string] = @[]
+  for chip in app.aiPanel.contextChips:
+    kinds.add(chip.kind)
+  check(kinds == @["file", "cursor", "selection"],
+        "context chips mirror editor file, cursor and selection context")
+  let fullPrompt = app.buildAiPrompt("What?")
+  check(fullPrompt.contains("Current file: test.nim") and
+        fullPrompt.contains("Cursor at line") and
+        fullPrompt.contains("Selected text:"),
+        "prompt includes active context chips")
+  app.aiPanel.dismissContextChip(2)
+  app.refreshAiContextChips()
+  let reducedPrompt = app.buildAiPrompt("What?")
+  check(not reducedPrompt.contains("Selected text:") and
+        reducedPrompt.contains("Current file: test.nim"),
+        "dismissed selection chip is excluded from the prompt")
+  check(reducedPrompt.endsWith("\n\nWhat?"), "user text stays after context")
+  app.aiPanel.clearContextDismissals()
+  app.refreshAiContextChips()
+  check(app.aiPanel.contextChips.len == 3, "clearing dismissals restores chips")
+
+  # Header New Chat clears the chat; clicking the agent button opens a checked menu.
+  app.aiPanel.messages = @[ChatMessage(role: "assistant", content: "hello")]
+  app.aiPanel.invalidateBubbleCache()
+  app.aiPanel.render(app.uiFont, panelBounds)
+  app.rootNode = buildNodeTree(app, cl)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
+    x: app.aiPanel.newChatBtnRect.x + 4, y: app.aiPanel.newChatBtnRect.y + 4,
+    button: LeftButton, clicks: 1), cl, cel)
+  check(app.aiPanel.messages.len == 0, "New Chat button clears the conversation")
+
+  app.aiPanel.messages = @[ChatMessage(role: "assistant", content: "keep")]
+  app.aiPanel.invalidateBubbleCache()
+  app.aiPanel.render(app.uiFont, panelBounds)
+  app.contextMenu.hide()
+  app.rootNode = buildNodeTree(app, cl)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
+    x: app.aiPanel.agentBtnRect.x + 4, y: app.aiPanel.agentBtnRect.y + 4,
+    button: LeftButton, clicks: 1), cl, cel)
+  check(app.contextMenu.isVisible, "agent menu button opens context menu")
+  var builtinItem: MenuItem = nil
+  var newChatItem: MenuItem = nil
+  for item in app.contextMenu.items:
+    if item.id == "builtin": builtinItem = item
+    if item.id == "newchat": newChatItem = item
+  check(builtinItem != nil and builtinItem.menuType == mitCheckbox and
+        builtinItem.isChecked, "active agent is checked in the agent menu")
+  check(newChatItem != nil, "agent menu offers New Chat")
+  if builtinItem != nil and builtinItem.action != nil:
+    builtinItem.action()
+  check(app.aiPanel.messages.len == 1,
+        "re-selecting the active agent does not clear the conversation")
+  app.contextMenu.hide()
+
+  # Responsive overflow menu exposes Plan/Build and reasoning controls.
+  app.aiPanel.planMode = false
+  app.aiPanel.reasoningEffort = "high"
+  app.aiPanel.render(app.uiFont, panelBounds)
+  let tool = app.aiPanel.toolbarLayout(panelBounds)
+  check(tool.showModel and tool.showMore,
+        "default-width toolbar folds secondary controls into overflow")
+  app.contextMenu.hide()
+  app.rootNode = buildNodeTree(app, cl)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
+    x: tool.moreBtn.x + 4, y: tool.moreBtn.y + 4, button: LeftButton, clicks: 1),
+    cl, cel)
+  check(app.contextMenu.isVisible, "overflow button opens the more menu")
+  var toggleItem: MenuItem = nil
+  var effortChecked = false
+  for item in app.contextMenu.items:
+    if item.id == "togglePlanMode": toggleItem = item
+    if item.menuType == mitCheckbox and item.id == "high" and item.isChecked:
+      effortChecked = true
+  check(toggleItem != nil, "overflow menu has a Plan/Build toggle")
+  check(effortChecked, "overflow menu checks the active reasoning effort")
+  if toggleItem != nil and toggleItem.action != nil:
+    toggleItem.action()
+  check(app.aiPanel.planMode, "overflow Plan/Build toggle updates plan mode")
+  app.contextMenu.hide()
+  app.aiPanelVisible = false
+
 echo "All app interaction tests passed!"

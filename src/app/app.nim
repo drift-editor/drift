@@ -346,7 +346,7 @@ proc showWorkspaceSearch*(app: App) =
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
-  app.aiPanel.subtitle = aiSubtitle(config)
+  app.refreshAiIdentity()
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
     if app.aiThread == nil:
@@ -355,29 +355,29 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     app.aiPanel.isStreaming = true
 
   app.aiPanel.onSend = proc(text: string) =
-    # Build prompt with editor context (slim: path + cursor line + selection only)
-    var promptText = text
-    if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-      let b = app.buffers[app.currentBuffer]
-      if not b.isImage and b.path.len > 0:
-        promptText = "Current file: " & b.path & "\nCursor at line " & $(b.ed.currentLine + 1)
-        let selText = b.ed.getSelectedText()
-        if selText.len > 0 and selText.len < 2000:
-          promptText &= "\nSelected text:\n```\n" & selText & "\n```"
-        promptText &= "\n\n" & text
-    sendAiPrompt(promptText)
-  app.aiPanel.onNewSession = proc() =
+    # Build the prompt from the active context chips (path + cursor line +
+    # selection), honoring chips the user removed above the composer.
+    app.refreshAiContextChips()
+    sendAiPrompt(app.buildAiPrompt(text))
+  let startNewChat = proc() =
     if app.aiThread != nil:
       app.aiThread.newSession()
     app.aiPanel.clearChat()
+  app.aiPanel.onNewSession = startNewChat
+  app.aiPanel.onNewChat = startNewChat
   app.aiPanel.onStop = proc() =
     if app.aiThread != nil:
       app.aiThread.cancel()
   app.aiPanel.showModelControls = isHttpAgent(config.aiAgent)
   app.aiPanel.onAgentMenu = proc(x, y: int) =
     app.contextMenu.clear()
+    app.contextMenu.addItem("newchat", "New Chat", proc() =
+      if app.aiPanel.onNewChat != nil:
+        app.aiPanel.onNewChat())
+    app.contextMenu.addSeparator()
     for p in CommonAgents:
-      app.contextMenu.addItem(p.id, p.label, app.makeSelectAgentAction(p.id))
+      app.contextMenu.addCheckbox(p.id, p.label, p.id == app.config.aiAgent,
+                                  app.makeSelectAgentAction(p.id))
     if isHttpAgent(app.config.aiAgent):
       app.contextMenu.addSeparator()
       app.contextMenu.addItem("apikey", "Set API Key", proc() = app.promptApiKey())
@@ -396,6 +396,24 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     app.contextMenu.clear()
     for eff in reasoningVariants(providerId):
       app.contextMenu.addItem(eff, capitalizeAscii(eff), app.makeSelectEffortAction(eff))
+    app.contextMenu.showAt(x, y, app.width, app.height)
+    discard app.interaction.consume()
+  app.aiPanel.onMoreMenu = proc(x, y: int) =
+    # Overflow menu for secondary toolbar controls on narrow panels (#60).
+    app.contextMenu.clear()
+    app.contextMenu.addItem("togglePlanMode",
+      if app.aiPanel.planMode: "Switch to Build Mode" else: "Switch to Plan Mode",
+      proc() =
+        app.aiPanel.planMode = not app.aiPanel.planMode
+        if app.aiThread != nil:
+          app.aiThread.togglePlanMode())
+    if app.aiPanel.showVariants:
+      app.contextMenu.addSeparator()
+      let (providerId, _) = cfg.effectiveModel(app.config)
+      for eff in reasoningVariants(providerId):
+        app.contextMenu.addCheckbox(eff, "Reasoning: " & capitalizeAscii(eff),
+          checked = eff == app.aiPanel.reasoningEffort,
+          action = app.makeSelectEffortAction(eff))
     app.contextMenu.showAt(x, y, app.width, app.height)
     discard app.interaction.consume()
   app.refreshThinkingControls()
@@ -965,6 +983,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       # While focus is on the panel, keep its finer input/messages state intact.
       if app.focus != afAiPanel:
         app.aiPanel.focused = false
+      app.refreshAiContextChips()
       app.aiPanel.render(app.uiFont, layout.rightPanel)
 
     # Poll file watcher for changes

@@ -375,4 +375,200 @@ block:
   p.render(font, Bounds)
   check(p.composerHeight == InputHeight, "single CJK line keeps base composer height")
 
+# --- empty state with starter prompts and keyboard hint (#57) ----------------
+block:
+  fills.setLen 0; drawn.setLen 0; clipRects.setLen 0
+  let p = newAIPanel("Ask AI...")
+  const Bounds = rect(0, 0, 320, 420)
+  p.render(font, Bounds)
+  var hasTitle = false
+  var hasHint = false
+  var starterTexts: seq[string] = @[]
+  for rec in drawn:
+    if rec.text == "How can I help?": hasTitle = true
+    if "Enter to send" in rec.text and "Shift+Enter" in rec.text: hasHint = true
+    for prompt in DefaultStarterPrompts:
+      if rec.text == prompt: starterTexts.add(rec.text)
+  check(hasTitle, "empty state shows a welcome heading")
+  check(hasHint, "empty state shows the keyboard hint")
+  check(starterTexts.len == 3, "three starter prompts are rendered")
+  let starterRects = p.starterPromptRects(Bounds)
+  check(starterRects.len == 3, "three starter cards have hit rects")
+  let firstRect = starterRects[0]
+  let clickStarter = Event(kind: MouseDownEvent,
+    x: firstRect.x + 10, y: firstRect.y + 10, button: LeftButton, clicks: 1)
+  check(p.handleMouse(clickStarter, Bounds), "starter click is consumed")
+  check(p.inputText == DefaultStarterPrompts[0], "starter click fills the composer")
+  check(p.cursorPos == p.inputText.len, "starter click places caret at end")
+  check(p.focused, "starter click focuses the composer")
+
+  # The empty state disappears once a conversation has messages.
+  drawn.setLen 0
+  p.inputText = ""
+  p.messages.add(ChatMessage(role: "user", content: "hello"))
+  p.invalidateBubbleCache()
+  p.render(font, Bounds)
+  for rec in drawn:
+    check(rec.text != "How can I help?", "empty state hidden when messages exist")
+
+# --- removable context chips above the composer (#57) ------------------------
+block:
+  fills.setLen 0; drawn.setLen 0
+  let p = newAIPanel("Ask AI...")
+  p.showModelControls = true
+  let chips = @[
+    ContextChip(kind: "file", label: "main.nim",
+                payload: "Current file: /tmp/main.nim", key: "file|/tmp/main.nim"),
+    ContextChip(kind: "cursor", label: "Line 12",
+                payload: "Cursor at line 12", key: "cursor|12"),
+    ContextChip(kind: "selection", label: "Sel 5",
+                payload: "Selected text:\n```\nhello\n```", key: "sel|hello"),
+  ]
+  p.setContextChips(chips)
+  const Bounds = rect(0, 0, 320, 420)
+  p.render(font, Bounds)
+  check(p.contextChipRects.len == 3, "all three context chips fit in one row")
+  check(p.composerHeight == InputHeight + 26, "chip row grows the composer area")
+  let field = p.inputFieldBounds(Bounds)
+  check(field.y + field.h <= Bounds.y + Bounds.h, "field stays inside the panel")
+  var chipLabels: seq[string] = @[]
+  for rec in drawn:
+    if rec.text in ["main.nim", "Line 12", "Sel 5"]:
+      chipLabels.add(rec.text)
+  check(chipLabels.len == 3, "context chip labels are rendered")
+  for r in p.contextChipRects:
+    check(r.x >= 8 and r.x + r.w <= 320 - 8, "chip stays inside the panel padding")
+
+  # Closing the selection chip dismisses it and keeps it hidden on re-sync.
+  let closeRect = contextChipCloseRect(p.contextChipRects[2])
+  check(p.handleMouse(Event(kind: MouseDownEvent,
+    x: closeRect.x + closeRect.w div 2, y: closeRect.y + closeRect.h div 2,
+    button: LeftButton, clicks: 1), Bounds), "chip close click is consumed")
+  check(p.contextChips.len == 2, "closing a chip removes it")
+  check(p.contextChips[0].kind == "file" and p.contextChips[1].kind == "cursor",
+        "remaining chips keep their order")
+  p.setContextChips(chips)
+  check(p.contextChips.len == 2, "dismissed context stays hidden on re-sync")
+  var changedSelection = chips
+  changedSelection[2] = ContextChip(kind: "selection", label: "Sel 9",
+    payload: "Selected text:\n```\nhello wor\n```", key: "sel|hello wor")
+  p.setContextChips(changedSelection)
+  check(p.contextChips.len == 3, "changed context appears as a new chip")
+  p.clearContextDismissals()
+  p.setContextChips(chips)
+  check(p.contextChips.len == 3, "clearing dismissals restores dismissed chips")
+
+# --- header identity is clickable and New Chat is a distinct action (#57) ----
+block:
+  let p = newAIPanel("Ask AI...")
+  p.subtitle = "Built-in — DeepSeek / gpt-5.5"
+  p.showModelControls = true
+  var agentClicks = 0
+  var modelClicks = 0
+  var newChatClicks = 0
+  p.onAgentMenu = proc(x, y: int) = inc agentClicks
+  p.onModelMenu = proc(x, y: int) = inc modelClicks
+  p.onNewChat = proc() = inc newChatClicks
+  const Bounds = rect(0, 0, 320, 420)
+  p.render(font, Bounds)
+  let newChatRect = p.newChatBtnRect
+  let agentBtnRect = p.agentBtnRect
+  check(newChatRect.w > 0 and agentBtnRect.w > 0, "header buttons have hit rects")
+  check(newChatRect.x + newChatRect.w <= agentBtnRect.x, "new chat and agent buttons do not overlap")
+  check(p.headerAgentRect.w > 0 and p.headerModelRect.w > 0,
+        "agent and model identity rects are clickable")
+  proc click(x, y: int): bool =
+    p.handleMouse(Event(kind: MouseDownEvent, x: x, y: y,
+                        button: LeftButton, clicks: 1), Bounds)
+  check(click(agentBtnRect.x + 5, agentBtnRect.y + 5), "agent button click consumed")
+  check(agentClicks == 1, "agent menu button opens the agent menu")
+  check(click(p.headerAgentRect.x + 2, p.headerAgentRect.y + 5), "identity agent click consumed")
+  check(agentClicks == 2, "clicking agent identity opens the agent menu")
+  check(click(p.headerModelRect.x + 2, p.headerModelRect.y + 5), "identity model click consumed")
+  check(modelClicks == 1, "clicking model identity opens the model picker")
+  check(click(newChatRect.x + 5, newChatRect.y + 5), "new chat click consumed")
+  check(newChatClicks == 1, "new chat button starts a fresh chat")
+  check(agentClicks == 2 and modelClicks == 1,
+        "new chat does not open the agent menu")
+
+# --- responsive composer toolbar (#60) --------------------------------------
+block:
+  let p = newAIPanel("Ask AI...")
+  p.showModelControls = true
+  p.showVariants = true
+  p.activeModelName = "gpt-5.5"
+  p.modelPreset = "lightweight"
+  p.reasoningEffort = "high"
+  p.planMode = true
+  var modelClicks = 0
+  var planClicks = 0
+  var variantClicks = 0
+  var moreClicks = 0
+  p.onModelMenu = proc(x, y: int) = inc modelClicks
+  p.onPlanModeToggle = proc() = inc planClicks
+  p.onVariantsMenu = proc(x, y: int) = inc variantClicks
+  p.onMoreMenu = proc(x, y: int) = inc moreClicks
+
+  # Wide panel: full controls, model name + preset, labelled reasoning effort.
+  drawn.setLen 0
+  const Wide = rect(0, 0, 420, 420)
+  let wideLayout = p.toolbarLayout(Wide)
+  check(wideLayout.showModel and wideLayout.showPlan and wideLayout.showReasoning,
+        "wide toolbar shows model, Plan/Build and reasoning controls")
+  check(not wideLayout.showMore, "wide toolbar has no overflow button")
+  p.render(font, Wide)
+  var sawModelLabel = false
+  var sawReasoningLabel = false
+  var sawBoldPlan = false
+  for rec in drawn:
+    if rec.text == "gpt-5.5 · Light": sawModelLabel = true
+    if rec.text == "Reasoning: High": sawReasoningLabel = true
+    if rec.text == "Plan" and rec.f == Font(2): sawBoldPlan = true
+  check(sawModelLabel, "toolbar shows model name and preset")
+  check(sawReasoningLabel, "variants control is labelled as reasoning effort")
+  check(sawBoldPlan, "active Plan segment uses bold emphasis")
+  proc clickAt(r: Rect): bool =
+    p.handleMouse(Event(kind: MouseDownEvent, x: r.x + r.w div 2,
+                        y: r.y + r.h div 2, button: LeftButton, clicks: 1), Wide)
+  check(clickAt(wideLayout.modelBtn) and modelClicks == 1, "model control click")
+  check(clickAt(wideLayout.planBtn) and planClicks == 1, "Plan/Build click")
+  check(clickAt(wideLayout.reasoningBtn) and variantClicks == 1, "reasoning control click")
+
+  # Medium panel (default 280px): secondary controls fold into overflow so the
+  # model selector keeps enough width to show the model name and preset.
+  const Medium = rect(0, 0, 280, 420)
+  let mediumLayout = p.toolbarLayout(Medium)
+  check(mediumLayout.showModel and mediumLayout.showMore,
+        "medium toolbar keeps the model selector and folds secondary controls")
+  check(not mediumLayout.showPlan and not mediumLayout.showReasoning,
+        "Plan/Build and reasoning are folded at medium width")
+  for r in [mediumLayout.modelBtn, mediumLayout.moreBtn]:
+    check(r.x >= 8 and r.x + r.w <= 280 - 8, "medium toolbar controls stay in bounds")
+  drawn.setLen 0
+  p.render(font, Medium)
+  var mediumModelText = ""
+  var mediumReasoningShown = false
+  for rec in drawn:
+    if rec.y == mediumLayout.modelBtn.y + (mediumLayout.modelBtn.h - 16) div 2 and
+       rec.x == mediumLayout.modelBtn.x + 18:
+      mediumModelText = rec.text
+    if rec.text == "Reasoning: High": mediumReasoningShown = true
+  check(mediumModelText == "gpt-5.5 · Light",
+        "medium toolbar shows model name and preset in full")
+  check(not mediumReasoningShown, "folded reasoning button is not drawn")
+  let mediumMore = mediumLayout.moreBtn
+  check(p.handleMouse(Event(kind: MouseDownEvent, x: mediumMore.x + 5,
+    y: mediumMore.y + 5, button: LeftButton, clicks: 1), Medium) and moreClicks == 1,
+    "overflow button opens secondary controls menu")
+
+  # Narrow panel (200px): controls still fit with nothing overflowing.
+  const Narrow = rect(0, 0, 200, 420)
+  let narrowLayout = p.toolbarLayout(Narrow)
+  check(narrowLayout.showModel and narrowLayout.showMore and not narrowLayout.showPlan,
+        "narrow toolbar keeps model and overflow")
+  for r in [narrowLayout.modelBtn, narrowLayout.moreBtn]:
+    check(r.x >= 8 and r.x + r.w <= 200 - 8, "narrow toolbar controls stay in bounds")
+  check(narrowLayout.modelBtn.x + narrowLayout.modelBtn.w <= narrowLayout.moreBtn.x,
+        "narrow model and overflow buttons do not overlap")
+
 echo "All AI UI tests passed!"

@@ -42,6 +42,14 @@ proc aiWorkspaceRoot(app: App): string =
   else:
     getCurrentDir()
 
+proc activeAiModelName(config: cfg.AppConfig): string =
+  ## Short model name for the composer toolbar / header identity.
+  if config.aiAgent.toLowerAscii() == "builtin":
+    let (_, model) = cfg.effectiveModel(config)
+    return model
+  let detected = detectAIModel(config.aiAgent, getCurrentDir())
+  if detected.len > 0: detected else: config.aiModel
+
 proc aiSubtitle(config: cfg.AppConfig): string =
   let agent = agentLabel(config.aiAgent)
   if config.aiAgent.toLowerAscii() == "builtin":
@@ -49,11 +57,47 @@ proc aiSubtitle(config: cfg.AppConfig): string =
     if model.len > 0:
       return agent & " — " & providerLabel(providerId) & " / " & model
     return agent
-  let detected = detectAIModel(config.aiAgent, getCurrentDir())
-  let model = if detected.len > 0: detected else: config.aiModel
+  let model = activeAiModelName(config)
   if model.len > 0:
     return agent & " — " & model
   return agent
+
+proc refreshAiIdentity(app: App) =
+  app.aiPanel.subtitle = aiSubtitle(app.config)
+  app.aiPanel.activeModelName = activeAiModelName(app.config)
+
+proc refreshAiContextChips*(app: App) =
+  ## Mirror the editor context that will be sent with the next prompt as
+  ## removable chips above the composer (#57).
+  var chips: seq[ContextChip] = @[]
+  if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+    let b = app.buffers[app.currentBuffer]
+    if not b.isImage and b.path.len > 0:
+      chips.add(ContextChip(kind: "file", label: extractFilename(b.path),
+                            payload: "Current file: " & b.path,
+                            key: "file|" & b.path))
+      let lineNo = b.ed.currentLine + 1
+      chips.add(ContextChip(kind: "cursor", label: "Line " & $lineNo,
+                            payload: "Cursor at line " & $lineNo,
+                            key: "cursor|" & b.path & "|" & $lineNo))
+      let selText = b.ed.getSelectedText()
+      if selText.len > 0 and selText.len < 2000:
+        chips.add(ContextChip(
+          kind: "selection",
+          label: "Sel " & $selText.len & " chars",
+          payload: "Selected text:\n```\n" & selText & "\n```",
+          key: "selection|" & b.path & "|" & $selText.len & "|" & selText))
+  app.aiPanel.setContextChips(chips)
+
+proc buildAiPrompt*(app: App, text: string): string =
+  ## Build the outgoing prompt from the active (non-dismissed) context chips.
+  var parts: seq[string] = @[]
+  for chip in app.aiPanel.contextChips:
+    if chip.payload.len > 0:
+      parts.add(chip.payload)
+  if parts.len > 0:
+    return parts.join("\n") & "\n\n" & text
+  return text
 
 proc refreshThinkingControls(app: App) =
   ## Show the reasoning-effort variants button only for a thinking-capable
@@ -116,7 +160,7 @@ proc applyAgent(app: App, agentId: string) =
     app.aiThread = nil
   app.aiPanel.clearChat()
   app.aiPanel.placeholder = aiPlaceholder(agentId)
-  app.aiPanel.subtitle = aiSubtitle(app.config)
+  app.refreshAiIdentity()
   app.aiPanel.showModelControls = isHttpAgent(agentId)
   app.refreshThinkingControls()
   app.ensureBuiltinApiKey(proc() =
@@ -134,11 +178,9 @@ proc makeSelectAgentAction(app: App, agentId: string): proc() =
   result = proc() = app.selectAgent(agentId)
 
 proc selectAgent(app: App, agentId: string) =
-  ## Switch the active AI provider and start a fresh chat session.
+  ## Switch the active AI provider. Re-selecting the current agent is a no-op;
+  ## starting a fresh conversation is an explicit New Chat action.
   if app.config.aiAgent == agentId:
-    app.aiPanel.clearChat()
-    if app.aiPanel.onNewSession != nil:
-      app.aiPanel.onNewSession()
     return
   if agentId == "custom" and app.config.aiCommand.len == 0:
     app.inputDialog.title = "Custom AI Command"
@@ -171,7 +213,7 @@ proc selectModelForPreset(app: App, preset, providerId, model: string) =
   # default when the user hasn't set one yet.
   if app.config.aiBaseUrl.len == 0:
     app.config.aiBaseUrl = defaultBaseUrl(providerId)
-  app.aiPanel.subtitle = aiSubtitle(app.config)
+  app.refreshAiIdentity()
   app.refreshThinkingControls()
   saveAppConfig(app)
   # Only restart the thread if the changed preset is currently active.
@@ -182,7 +224,7 @@ proc selectPreset(app: App, preset: string) =
   ## Switch the lightweight/heavyweight/auto preset at runtime. Not persisted.
   app.config.aiModelPreset = preset
   app.aiPanel.modelPreset = preset
-  app.aiPanel.subtitle = aiSubtitle(app.config)
+  app.refreshAiIdentity()
   app.refreshThinkingControls()
   if isHttpAgent(app.config.aiAgent):
     app.ensureBuiltinApiKey(proc() = app.restartAiThreadIfRunning())
@@ -227,7 +269,7 @@ proc showUnifiedModelDialog(app: App) =
     else:
       if idx >= 0:
         app.config.aiEnabledModels.del(idx)
-    app.aiPanel.subtitle = aiSubtitle(app.config)
+    app.refreshAiIdentity()
     saveAppConfig(app)
     # Refresh the dialog to show updated disabled state.
     app.modelSelectDialog.enabledModels = app.config.aiEnabledModels
