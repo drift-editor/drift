@@ -6,7 +6,15 @@
 
 A lightweight IDE/text editor written in Nim, built on [uirelays](https://github.com/nim-lang/uirelays).
 
-![Drift Editor Screenshot](./Screenshot.png)
+## Screenshots
+
+| Current Editor | Markdown Preview |
+|---|---|
+| ![Drift Editor current UI](./screenshots/current.png) | ![Markdown live preview](./screenshots/markdown-preview.png) |
+
+| Side-by-Side Diff | Workspace Overview |
+|---|---|
+| ![Side-by-side diff view](./screenshots/diff-view.png) | ![Drift workspace screenshot](./Screenshot.png) |
 
 ## Features
 
@@ -22,6 +30,7 @@ A lightweight IDE/text editor written in Nim, built on [uirelays](https://github
 - **Terminal**: Built-in terminal panel at the bottom
 - **Command Palette**: Quick access to commands and keyboard shortcuts
 - **Theme System**: Dark themes with customizable color tokens
+- **Markdown Preview**: Live GFM preview in current pane or to the side, with tables, task lists, code blocks, images and links
 - **Sticky Scroll**: Floating parent-scope headers while scrolling
 - **Notifications**: In-app toast notifications
 
