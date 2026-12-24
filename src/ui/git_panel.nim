@@ -104,17 +104,27 @@ proc resetHover(panel: GitPanel) =
   panel.hoverActionPath = ""
 
 proc updateRepository*(panel: GitPanel) =
-  stderr.writeLine("[git] updateRepository currentPath='" & panel.currentPath & "'")
+  let prevState = panel.state
   if panel.currentPath.len == 0:
-    stderr.writeLine("[git] currentPath empty, returning")
-    return
-  if not gitcmd.isGitRepository(panel.currentPath):
-    stderr.writeLine("[git] not a git repo")
+    if prevState != gpsNotRepo:
+      stderr.writeLine("[git] currentPath empty, returning")
     panel.state = gpsNotRepo
     return
+  if not gitcmd.isGitRepository(panel.currentPath):
+    if prevState != gpsNotRepo:
+      stderr.writeLine("[git] not a git repo")
+    panel.state = gpsNotRepo
+    return
+  let prevPath = panel.currentPath
+  let prevBranch = panel.currentBranch()
+  let prevAhead = if panel.repository.isSome: panel.repository.get().ahead else: 0
+  let prevBehind = if panel.repository.isSome: panel.repository.get().behind else: 0
+  let prevFileChanges = panel.fileChanges
+  let prevStagedFiles = panel.stagedFiles
+  let prevUnstagedFiles = panel.unstagedFiles
+
   panel.state = gpsReady
   panel.currentPath = gitcmd.getRepoRoot(panel.currentPath)
-  stderr.writeLine("[git] normalized repo root='" & panel.currentPath & "'")
   let branch = gitcmd.getCurrentBranch(panel.currentPath)
   let (ahead, behind) = gitcmd.getRepoStatus(panel.currentPath)
   panel.fileChanges = gitcmd.parseGitStatus(panel.currentPath)
@@ -128,7 +138,6 @@ proc updateRepository*(panel: GitPanel) =
     if unstagedStats.hasKey(path):
       panel.fileChanges[i].unstagedAdded = unstagedStats[path].added
       panel.fileChanges[i].unstagedRemoved = unstagedStats[path].removed
-  stderr.writeLine("[git] fileChanges.len=" & $panel.fileChanges.len)
   panel.stagedFiles = @[]
   panel.unstagedFiles = @[]
   for change in panel.fileChanges:
@@ -136,13 +145,22 @@ proc updateRepository*(panel: GitPanel) =
       panel.stagedFiles.add(change.path)
     if change.workingStatus != gfsUnmodified:
       panel.unstagedFiles.add(change.path)
-  stderr.writeLine("[git] stagedFiles.len=" & $panel.stagedFiles.len & " unstagedFiles.len=" & $panel.unstagedFiles.len)
   panel.repository = some(GitRepository(
     currentBranch: branch,
     isDirty: panel.fileChanges.len > 0,
     ahead: ahead,
     behind: behind
   ))
+
+  if prevState != gpsReady or prevPath != panel.currentPath or
+      prevBranch != branch or prevAhead != ahead or prevBehind != behind or
+      prevFileChanges != panel.fileChanges or prevStagedFiles != panel.stagedFiles or
+      prevUnstagedFiles != panel.unstagedFiles:
+    stderr.writeLine("[git] repo state changed: path='" & panel.currentPath &
+      "' branch='" & branch & "' ahead=" & $ahead & " behind=" & $behind &
+      " fileChanges.len=" & $panel.fileChanges.len &
+      " stagedFiles.len=" & $panel.stagedFiles.len &
+      " unstagedFiles.len=" & $panel.unstagedFiles.len)
 
 proc stageFile*(panel: GitPanel, filePath: string): bool =
   if gitcmd.stageFile(panel.currentPath, filePath):
