@@ -69,10 +69,11 @@ proc rebuildPaneTabs(app: App; paneId: int) =
     let idx = app.bufferIndexById(bufferId)
     if idx >= 0:
       let b = app.buffers[idx]
-      let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
+      let name = if b.mdPreview != nil: "Preview: " & b.mdPreview.sourceTitle
+                 elif b.path.len > 0: b.path.extractFilename else: "untitled"
       let tab = newTab($bufferId, name)
       tab.isPinned = b.isPinned
-      tab.isModified = b.ed.changed
+      tab.isModified = b.mdPreview == nil and b.ed.changed
       bar.addTab(tab)
   if node.pane.activeBufferId >= 0:
     discard bar.setActiveTab($node.pane.activeBufferId)
@@ -175,9 +176,10 @@ proc updateBufferTab(app: App; idx: int) =
   let paneId = app.paneIdForBuffer(b.id)
   if paneId >= 0:
     let bar = app.ensurePaneTabBar(paneId)
-    let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
+    let name = if b.mdPreview != nil: "Preview: " & b.mdPreview.sourceTitle
+               elif b.path.len > 0: b.path.extractFilename else: "untitled"
     bar.updateTabTitle($b.id, name)
-    bar.updateTabModified($b.id, b.ed.changed)
+    bar.updateTabModified($b.id, b.mdPreview == nil and b.ed.changed)
 
 proc focusPane(app: App; paneId: int) =
   let node = app.editorTree.findPaneNode(paneId)
@@ -195,7 +197,7 @@ proc focusPane(app: App; paneId: int) =
     discard app.tabBar.setActiveTab($node.pane.activeBufferId)
     if app.searchPanel.inline:
       let b = app.buffers[app.currentBuffer]
-      if b.isImage or b.diffPath.len > 0:
+      if b.isImage or b.diffPath.len > 0 or b.mdPreview != nil:
         app.searchPanel.hide(nil)
       else:
         app.searchPanel.findAll(addr app.buffers[app.currentBuffer].ed)
@@ -230,6 +232,8 @@ proc cloneBufferIntoPane(app: App; sourceIdx, paneId: int): int =
     let dv = newDiffView(app.font, driftSyneditTheme())
     dv[] = b.diffView[]
     b.diffView = dv
+  if b.mdPreview != nil:
+    b.mdPreview = b.mdPreview.clonePreview()
   let previousPane = app.activePaneId
   app.activePaneId = paneId
   result = app.addAppBuffer(b)
@@ -275,7 +279,7 @@ proc reloadBufferWithEncoding*(app: App; idx: int; encoding: string): bool =
   if idx < 0 or idx >= app.buffers.len:
     return false
   let b = app.buffers[idx]
-  if b.isImage or b.diffPath.len > 0:
+  if b.isImage or b.diffPath.len > 0 or b.mdPreview != nil:
     return false
   if b.path.len == 0 or not fileExists(b.path):
     if app.notificationManager != nil:
@@ -323,7 +327,8 @@ proc convertBufferEncoding*(app: App; idx: int; encoding: string): bool =
       discard app.notificationManager.error("Unsupported encoding: " & encoding)
     return false
   let ed = addr app.buffers[idx].ed
-  if app.buffers[idx].isImage or app.buffers[idx].diffPath.len > 0:
+  if app.buffers[idx].isImage or app.buffers[idx].diffPath.len > 0 or
+     app.buffers[idx].mdPreview != nil:
     return false
   if target == ed[].encoding:
     if app.notificationManager != nil:
@@ -385,7 +390,7 @@ proc handleWatchedFileModified*(app: App; path: string) =
   if not path.fileExists:
     return
   for i, b in app.buffers:
-    if b.path == path and not b.isImage and b.diffPath.len == 0:
+    if b.path == path and not b.isImage and b.diffPath.len == 0 and b.mdPreview == nil:
       var diskText = ""
       var readable = true
       try:
@@ -454,7 +459,8 @@ proc syncDocumentViews(app: App) =
     if sourceIdx >= app.buffers.len:
       continue
     let source = app.buffers[sourceIdx]
-    if source.isImage or source.diffPath.len > 0 or source.ed.cacheId == source.syncedCacheId:
+    if source.isImage or source.diffPath.len > 0 or source.mdPreview != nil or
+       source.ed.cacheId == source.syncedCacheId:
       continue
     let text = source.ed.fullText()
     let changed = source.ed.changed
@@ -518,7 +524,7 @@ proc requestQuitConfirmation*(app: App): bool =
   var dirtyNames: seq[string] = @[]
   var seenDocs: seq[int] = @[]
   for b in app.buffers:
-    if b.isImage or b.diffPath.len > 0 or not b.ed.changed:
+    if b.isImage or b.diffPath.len > 0 or b.mdPreview != nil or not b.ed.changed:
       continue
     if b.documentId in seenDocs:
       continue
@@ -581,7 +587,7 @@ proc requestCloseBufferIds*(app: App; targetIds: seq[int];
     if idx < 0:
       continue
     let b = app.buffers[idx]
-    if not b.isImage and b.diffPath.len == 0 and b.ed.changed:
+    if not b.isImage and b.diffPath.len == 0 and b.mdPreview == nil and b.ed.changed:
       # If another pane still shows the same document, closing this view
       # cannot lose the unsaved edits.
       var hasOtherView = false

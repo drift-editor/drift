@@ -126,7 +126,7 @@ proc gotoDefinition*(app: App) =
   if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
     return
   let b = app.buffers[app.currentBuffer]
-  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil):
+  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil) or b.mdPreview != nil:
     return
   let lang = languageIdFor(b.path)
   if b.path.len == 0 or app.lspServerForLanguage(lang).len == 0:

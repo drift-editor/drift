@@ -52,7 +52,9 @@ proc updateStatus(app: App) =
     terminalIdx = 3
   else:
     let b = app.buffers[app.currentBuffer]
-    let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
+    let name = if b.mdPreview != nil: "Preview: " & b.mdPreview.sourceTitle
+               elif b.path.len > 0: b.path.extractFilename
+               else: "untitled"
     if b.isImage:
       leftSections = @[name]
       rightSections = @[
@@ -66,6 +68,15 @@ proc updateStatus(app: App) =
       dapIdx = 2
       aiIdx = 3
       terminalIdx = 4
+    elif b.mdPreview != nil:
+      leftSections = @[name]
+      rightSections = @["Markdown Preview", app.lspStatusString(), app.dapStatusString(), "AI", ""]
+      lspIdx = 1
+      dapIdx = 2
+      aiIdx = 3
+      terminalIdx = 4
+      app.statusBar.lineEndingIndex = -1
+      app.statusBar.encodingIndex = -1
     elif b.diffPath.len > 0:
       leftSections = @[name]
       rightSections = @["Diff", app.lspStatusString(), app.dapStatusString(), "AI", ""]
@@ -249,8 +260,10 @@ proc diagSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
 proc updateTitle(app: App) =
   if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
     let b = app.buffers[app.currentBuffer]
-    let name = if b.path.len > 0: b.path.extractFilename else: "untitled"
-    let prefix = if b.ed.changed: "• " else: ""
+    let name = if b.mdPreview != nil: "Preview: " & b.mdPreview.sourceTitle
+               elif b.path.len > 0: b.path.extractFilename
+               else: "untitled"
+    let prefix = if b.mdPreview == nil and b.ed.changed: "• " else: ""
     setWindowTitle(prefix & name & " - Drift")
   else:
     setWindowTitle("Drift")

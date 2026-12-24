@@ -28,6 +28,7 @@ import app_layout, hit_test, event_router, app_tree, app_commands, app_palette, 
 import interaction
 import macos_capture
 import ../ui/diff_view
+import ../ui/markdown_preview
 
 type
   Buffer = object
@@ -45,6 +46,8 @@ type
     diffPath: string  ## For diff buffers: the file being diffed
     diffStaged: bool  ## For diff buffers: whether diffing against staged
     diffView: DiffView
+    mdPreview: MarkdownPreview
+    mdPreviewSourceId: int  ## Source buffer id for Markdown preview buffers
     lastEditTick: int
     lastSaveTick: int
     lastChanged: bool
@@ -69,6 +72,7 @@ type
     statusFm: FontMetrics
     tooltipFont: Font
     tooltipFm: FontMetrics
+    mdHeadingFonts: array[1..6, Font]
     screen*: AppScreen
     sidebarVisible: bool
     showGitPanel: bool
@@ -326,7 +330,7 @@ proc showInlineSearch*(app: App) =
   if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
     return
   let buffer = addr app.buffers[app.currentBuffer]
-  if buffer.isImage or buffer.diffPath.len > 0:
+  if buffer.isImage or buffer.diffPath.len > 0 or buffer.mdPreview != nil:
     return
   app.searchPanel.showInline(addr buffer.ed)
   app.showSearchPanel = false
@@ -436,6 +440,7 @@ include app_lang
 include app_status
 include app_buffers
 include app_panes
+include app_md_preview
 include app_lsp
 include app_git
 
@@ -509,6 +514,12 @@ proc init*(app: App) =
   if app.tooltipFont.int == 0:
     app.tooltipFont = app.font
     app.tooltipFm = app.fm
+
+  let mdHeadingSizes = [24, 20, 17, 15, 13, 13]
+  for lv in 1 .. 6:
+    var hfm = FontMetrics()
+    let hf = openFont(uiFontPath, mdHeadingSizes[lv - 1], hfm, {FontStyle.bold})
+    app.mdHeadingFonts[lv] = if hf.int != 0: hf else: app.uiFont
 
   # Load theme from config
   setTheme(loadThemeByName(app.config.theme))
@@ -875,7 +886,7 @@ proc reloadKeybindingsIfChanged(app: App) =
 proc stepWordIndex(app: App) =
   for i in 0 ..< app.buffers.len:
     let b = app.buffers[i]
-    if not b.isImage and b.diffPath.len == 0 and
+    if not b.isImage and b.diffPath.len == 0 and b.mdPreview == nil and
        b.wordIdx.needsIndexing(b.ed):
       discard app.words.indexSlice(b.ed, app.buffers[i].wordIdx)
       break
@@ -1295,7 +1306,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
 
     if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
       let cb = app.buffers[app.currentBuffer]
-      if not cb.isImage and cb.diffPath.len == 0:
+      if not cb.isImage and cb.diffPath.len == 0 and cb.mdPreview == nil:
         app.comp.draw(app.words, cb.ed, editorBounds,
                       app.focus == afEditor and app.screen == asWorkspace)
 

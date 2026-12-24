@@ -80,6 +80,10 @@ template registerPaletteCommands*(app: untyped): untyped =
     proc() = app.splitActiveEditor(soHorizontal))
   app.commandPalette.registerCommand("editor.splitDown", "Split Editor Down", "Open a synchronized view of the active buffer in a pane below", ccView, "Ctrl+Shift+F2",
     proc() = app.splitActiveEditor(soVertical))
+  app.commandPalette.registerCommand("markdown.openPreview", "Markdown: Open Preview", "Open live Markdown preview in the current editor pane", ccView, "Ctrl+Alt+V",
+    proc() = app.openMarkdownPreview(false))
+  app.commandPalette.registerCommand("markdown.openPreviewToSide", "Markdown: Open Preview to the Side", "Open live Markdown preview in an editor pane to the side", ccView, "Ctrl+Alt+Shift+V",
+    proc() = app.openMarkdownPreview(true))
   app.commandPalette.registerCommand("editor.focusNextPane", "Focus Next Editor Pane", "Focus the next editor pane", ccView, "Ctrl+Alt+Right",
     proc() = app.focusNextEditor())
   app.commandPalette.registerCommand("editor.focusPreviousPane", "Focus Previous Editor Pane", "Focus the previous editor pane", ccView, "Ctrl+Alt+Left",

@@ -102,6 +102,9 @@ proc routeEditorMouse(app: App; paneId: int; e: Event;
       app.focusPane(paneId)
     app.focus = afEditor
   let b = app.buffers[idx]
+  if b.mdPreview != nil:
+    discard b.mdPreview.handleMouse(e)
+    return true
   if b.diffPath.len > 0 and b.diffView != nil:
     let handled = b.diffView.handleMouse(e)
     if activate and handled:
@@ -292,6 +295,16 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
             let b = app.ensurePaneTabBar(paneId)
             if b.moveTabRight(tabId):
               app.syncPaneOrderFromTabBar(paneId))
+          var tabBufIdx = -1
+          try: tabBufIdx = app.bufferIndexById(parseInt(tabId))
+          except ValueError: discard
+          if app.isMarkdownBuffer(tabBufIdx):
+            let capturedIdx = tabBufIdx
+            app.contextMenu.addSeparator()
+            app.contextMenu.addItem("md_preview", "Open Preview", proc() =
+              app.openMarkdownPreviewFor(capturedIdx, false))
+            app.contextMenu.addItem("md_preview_side", "Open Preview to the Side", proc() =
+              app.openMarkdownPreviewFor(capturedIdx, true))
           app.contextMenu.showAt(e.x, e.y, app.width, app.height)
           return true
     let inExplorer = app.sidebarVisible and not app.showSearchPanel and not app.showGitPanel and not app.showDebugPanel and
@@ -481,7 +494,14 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
     elif app.currentBuffer >= 0 and app.paneEditorBounds(editorLayout, app.activePaneId).contains(point(e.x, e.y)):
       let b = app.buffers[app.currentBuffer]
       let isDiff = b.diffPath.len > 0 and b.diffView != nil
-      if b.isImage or isDiff:
+      if b.mdPreview != nil:
+        app.contextMenu.clear()
+        app.contextMenu.addItem("md_back_source", "Back to Source Editor", proc() =
+          app.focusSourceFromPreview())
+        app.contextMenu.addItem("md_close_preview", "Close Preview", proc() =
+          app.requestCloseBuffer(app.currentBuffer))
+        app.contextMenu.showAt(e.x, e.y, app.width, app.height)
+      elif b.isImage or isDiff:
         # Diff and image buffers keep the minimal clipboard menu.
         app.contextMenu.clear()
         let hasSelection = b.ed.getSelectedText().len > 0
@@ -519,6 +539,12 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
         actions.findSelection = proc() = app.commands.exec("search.find")
         actions.goToDefinition = proc() = app.commands.exec("editor.gotoDefinition")
         populateEditorContextMenu(app.contextMenu, state, actions)
+        if app.isMarkdownBuffer(app.currentBuffer):
+          app.contextMenu.addSeparator()
+          app.contextMenu.addItem("md_preview", "Open Preview", proc() =
+            app.openMarkdownPreview(false))
+          app.contextMenu.addItem("md_preview_side", "Open Preview to the Side", proc() =
+            app.openMarkdownPreview(true))
         app.contextMenu.showAt(e.x, e.y, app.width, app.height)
       result = true
   return result
@@ -551,6 +577,7 @@ proc handleMouseDown(app: App; e: Event; layout: AppLayout;
         let idx = if pnode == nil: -1 else: app.bufferIndexById(pnode.pane.activeBufferId)
         if handled and e.button == LeftButton and idx >= 0 and idx < app.buffers.len and
            app.buffers[idx].diffPath.len == 0 and not app.buffers[idx].isImage and
+           app.buffers[idx].mdPreview == nil and
            hit.target.kind in {hkEditorText, hkEditorGutter, hkEditorLineNumber,
                                hkEditorSelectionHandle, hkEditorScrollbar,
                                hkEditorControl}:
@@ -592,7 +619,9 @@ proc handleMouseMove(app: App; e: Event; layout: AppLayout;
         let pnode = app.editorTree.findPaneNode(paneId)
         let idx = if pnode == nil: -1 else: app.bufferIndexById(pnode.pane.activeBufferId)
         if idx >= 0:
-          if app.buffers[idx].diffPath.len > 0 and app.buffers[idx].diffView != nil:
+          if app.buffers[idx].mdPreview != nil:
+            handled = app.buffers[idx].mdPreview.handleMouse(e)
+          elif app.buffers[idx].diffPath.len > 0 and app.buffers[idx].diffView != nil:
             handled = app.buffers[idx].diffView.handleMouse(e)
           elif not app.buffers[idx].isImage and paneId == app.activePaneId:
             handled = app.handleEditorInput(paneId, e, editorLayout,
@@ -614,14 +643,17 @@ proc handleMouseUp(app: App; e: Event; layout: AppLayout;
       handled = app.handleTerminalInput(e, layout)
     elif node.role == nrEditor and node.id.startsWith("editor-"):
       let paneId = hit.target.paneId
-      if paneId >= 0 and paneId == app.activePaneId:
+      if paneId >= 0:
         let pnode = app.editorTree.findPaneNode(paneId)
         let idx = if pnode == nil: -1 else: app.bufferIndexById(pnode.pane.activeBufferId)
-        if idx >= 0 and app.buffers[idx].diffPath.len > 0 and app.buffers[idx].diffView != nil:
-          handled = app.buffers[idx].diffView.handleMouse(e)
-        elif idx >= 0 and not app.buffers[idx].isImage:
-          handled = app.handleEditorInput(paneId, e, editorLayout,
-                                          app.focus == afEditor)
+        if idx >= 0 and app.buffers[idx].mdPreview != nil:
+          handled = app.buffers[idx].mdPreview.handleMouse(e)
+        elif paneId == app.activePaneId:
+          if idx >= 0 and app.buffers[idx].diffPath.len > 0 and app.buffers[idx].diffView != nil:
+            handled = app.buffers[idx].diffView.handleMouse(e)
+          elif idx >= 0 and not app.buffers[idx].isImage:
+            handled = app.handleEditorInput(paneId, e, editorLayout,
+                                            app.focus == afEditor)
     else:
       handled = dispatchToHit(hit, e)
   if handled:
@@ -703,6 +735,10 @@ proc handleKeyDown(app: App; e: Event; layout: AppLayout;
         app.focus = afEditor
       return true
     elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
+         app.buffers[app.currentBuffer].mdPreview != nil:
+      app.focusSourceFromPreview()
+      return true
+    elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
          app.buffers[app.currentBuffer].diffPath.len > 0:
       app.closeBuffer(app.currentBuffer)
       app.focus = afEditor
@@ -712,7 +748,9 @@ proc handleKeyDown(app: App; e: Event; layout: AppLayout;
   if app.focus == afEditor and app.currentBuffer >= 0 and
      app.currentBuffer < app.buffers.len:
     let b = app.buffers[app.currentBuffer]
-    if b.diffPath.len == 0 and not b.isImage:
+    if b.mdPreview != nil:
+      return b.mdPreview.handleKey(e)
+    elif b.diffPath.len == 0 and not b.isImage:
       return app.handleEditorInput(app.activePaneId, e, editorLayout, true)
   elif app.focus == afTerminal and app.showTerminal and
        app.bottomPanelTab notin ["problems", "debug"]:
@@ -744,7 +782,7 @@ proc handleTextInput(app: App; e: Event; layout: AppLayout;
   if app.focus == afEditor and app.currentBuffer >= 0 and
      app.currentBuffer < app.buffers.len:
     let b = app.buffers[app.currentBuffer]
-    if b.diffPath.len == 0 and not b.isImage:
+    if b.diffPath.len == 0 and not b.isImage and b.mdPreview == nil:
       return app.handleEditorInput(app.activePaneId, e, editorLayout, true)
   elif app.focus == afTerminal and app.showTerminal and
        app.bottomPanelTab notin ["problems", "debug"]:

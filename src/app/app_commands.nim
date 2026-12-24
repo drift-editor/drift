@@ -31,7 +31,8 @@ template initCommands*(app: untyped): untyped =
     app.commands.bindKey({CtrlPressed}, KeyW, "file.close")
     app.commands.register("file.close") do ():
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len and
-         app.buffers[app.currentBuffer].diffPath.len > 0:
+         (app.buffers[app.currentBuffer].diffPath.len > 0 or
+          app.buffers[app.currentBuffer].mdPreview != nil):
         app.closeBuffer(app.currentBuffer)
         app.focus = afEditor
       elif app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
@@ -117,6 +118,11 @@ template initCommands*(app: untyped): untyped =
     app.commands.register("editor.splitRight") do (): app.splitActiveEditor(soHorizontal)
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyF2, "editor.splitDown")
     app.commands.register("editor.splitDown") do (): app.splitActiveEditor(soVertical)
+
+    app.commands.bindKey({CtrlPressed, AltPressed}, KeyV, "markdown.openPreview")
+    app.commands.register("markdown.openPreview") do (): app.openMarkdownPreview(false)
+    app.commands.bindKey({CtrlPressed, AltPressed, ShiftPressed}, KeyV, "markdown.openPreviewToSide")
+    app.commands.register("markdown.openPreviewToSide") do (): app.openMarkdownPreview(true)
     app.commands.bindKey({CtrlPressed, AltPressed}, KeyRight, "editor.focusNextPane")
     app.commands.register("editor.focusNextPane") do (): app.focusNextEditor()
     app.commands.bindKey({CtrlPressed, AltPressed}, KeyLeft, "editor.focusPreviousPane")

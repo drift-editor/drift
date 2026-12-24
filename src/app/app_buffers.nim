@@ -50,7 +50,7 @@ proc switchBuffer(app: App, idx: int) =
     if b.diffPath.len > 0:
       app.loadDiffContent(b.diffPath, b.diffStaged)
     if app.searchPanel.inline:
-      if b.isImage or b.diffPath.len > 0:
+      if b.isImage or b.diffPath.len > 0 or b.mdPreview != nil:
         app.searchPanel.hide(nil)
         app.focus = afEditor
       else:
@@ -234,11 +234,11 @@ proc openBuffer(app: App, path: string): int =
   if active != nil:
     for bufferId in active.pane.bufferIds:
       let i = app.bufferIndexById(bufferId)
-      if i >= 0 and app.buffers[i].path == path:
+      if i >= 0 and app.buffers[i].path == path and app.buffers[i].mdPreview == nil:
         app.switchBuffer(i)
         return i
   for i, b in app.buffers:
-    if b.path == path:
+    if b.path == path and b.mdPreview == nil:
       result = app.cloneBufferIntoPane(i, app.activePaneId)
       app.switchBuffer(result)
       return result

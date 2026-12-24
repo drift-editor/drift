@@ -32,6 +32,11 @@ proc hitTestEditorPane(app: App; editorLayout: EditorLayout; node: Node;
       result = HitTarget(kind: hkEditorText, nodeId: node.id, bounds: bounds,
                          paneId: paneId, cursor: curIbeam, interactive: true)
     return
+  if b.mdPreview != nil:
+    result = HitTarget(kind: hkEditorText, nodeId: node.id, bounds: bounds,
+                       paneId: paneId, cursor: b.mdPreview.cursorKindAt(x, y),
+                       interactive: true)
+    return
   if b.isImage:
     result = HitTarget(kind: hkPanelBackground, nodeId: node.id,
                        bounds: bounds, paneId: paneId, cursor: curDefault,

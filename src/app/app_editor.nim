@@ -3,7 +3,7 @@ proc gotoMatchingBracket*(app: App): bool =
   if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
     return false
   let b = app.buffers[app.currentBuffer]
-  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil):
+  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil) or b.mdPreview != nil:
     return false
   let text = b.ed.fullText()
   let off = offsetAtLineCol(text, b.ed.currentLine, b.ed.currentCol)
@@ -24,7 +24,7 @@ proc handleEditorInput*(app: App; paneId: int; e: Event;
   if idx < 0:
     return false
   let b = app.buffers[idx]
-  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil):
+  if b.isImage or (b.diffPath.len > 0 and b.diffView != nil) or b.mdPreview != nil:
     return false
   let bounds = app.paneEditorBounds(editorLayout, paneId)
   if e.kind == NoEvent:
@@ -128,7 +128,10 @@ proc renderEditorPane*(app: App; paneEntry: PaneLayoutEntry;
 
   let isActive = paneId == app.activePaneId
   let b = app.buffers[idx]
-  if b.diffPath.len > 0 and b.diffView != nil:
+  if b.mdPreview != nil:
+    app.syncMarkdownPreview(idx)
+    b.mdPreview.render(bounds, isActive and app.focus == afEditor)
+  elif b.diffPath.len > 0 and b.diffView != nil:
     b.diffView.render(bounds, app.font, isActive and app.focus == afEditor)
   elif b.isImage:
     if b.image != nil:
