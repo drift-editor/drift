@@ -174,6 +174,7 @@ type
     subtitle*: string
     activeModelName*: string     ## Short model name shown in the composer toolbar.
     modelPreset*: string
+    acpModelMode*: bool            ## External ACP agent model picker (no Light/Heavy preset suffix).
     showModelControls*: bool
     showVariants*: bool          ## Show the reasoning-effort variants button (thinking-capable provider only).
     reasoningEffort*: string     ## Current effort label shown on the variants button ("high"/"max").
@@ -252,6 +253,7 @@ proc newAIPanel*(placeholder: string = "Ask AI..."): AIPanel =
     subtitle: "",
     activeModelName: "",
     modelPreset: "lightweight",
+    acpModelMode: false,
     showModelControls: false,
     showVariants: false,
     reasoningEffort: "high",
@@ -1783,7 +1785,7 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
 
   # Clickable agent / model identity in the header. The subtitle is split at
   # the " — " separator: the agent part opens the agent menu, the model part
-  # opens the model picker (built-in agent).
+  # opens the model picker (built-in or ACP agent with model controls).
   panel.headerAgentRect = rect(0, 0, 0, 0)
   panel.headerModelRect = rect(0, 0, 0, 0)
   let identityX = bounds.x + (if showTitle: 12 + titleW + 12 else: 12)
@@ -1967,14 +1969,19 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
         else:
           let sepIdx = panel.subtitle.find(" / ")
           if sepIdx >= 0: panel.subtitle[sepIdx + 3 .. ^1] else: ""
-      let displayLabel = if modelName.len > 0:
+      let displayLabel = if panel.acpModelMode:
+          if modelName.len > 0: modelName else: "Model"
+        elif modelName.len > 0:
           modelName & " · " & modelLabel
         else:
           modelLabel
-      let dotColor = case preset
-        of "auto": currentTheme.getColor(tcInfo)
-        of "heavyweight": currentTheme.getColor(tcWarning)
-        else: currentTheme.getColor(tcSuccess)
+      let dotColor = if panel.acpModelMode:
+          currentTheme.getColor(tcAccent)
+        else:
+          case preset
+          of "auto": currentTheme.getColor(tcInfo)
+          of "heavyweight": currentTheme.getColor(tcWarning)
+          else: currentTheme.getColor(tcSuccess)
       let btnBg = if panel.hoverModelMenu: currentTheme.getColor(tcSurfaceHover) else: headerBg
       fillRect(modelBtnBounds, btnBg)
       let modelBtnBorderC = if panel.hoverModelMenu: accentC else: borderC

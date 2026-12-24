@@ -1,5 +1,6 @@
-import std/[os, times, options, strutils]
+import std/[os, times, options, strutils, json]
 import ../src/services/ai_thread
+import ../src/services/ai_model_detector
 import ../src/core/config
 
 proc assertEq[T](a, b: T, msg: string = "") =
@@ -114,5 +115,65 @@ thread.shutdown()
 cfg.aiAgent = "kimi"
 var thread2 = newAIThread(cfg)
 thread2.shutdown()
+
+# --- ACP model discovery parsers ---
+let configOpts = %*[
+  {"id": "thinking", "category": "thought_level", "type": "select",
+   "currentValue": "high", "options": [{"value": "low", "name": "Low"}]},
+  {"id": "model", "category": "model", "type": "select",
+   "currentValue": "kimi-code/k3.2-flash",
+   "options": [
+     {"value": "kimi-code/k3.2-flash", "name": "K3.2 Flash"},
+     {"value": "kimi-code/k3.1-pro", "name": "K3.1 Pro"}
+   ]},
+  {"id": "mode", "category": "mode", "type": "select",
+   "currentValue": "auto", "options": [{"value": "auto", "name": "Auto"}]}
+]
+let fromConfig = parseAcpConfigModels(configOpts)
+assertEq(fromConfig.found, true, "configOptions model selector found")
+assertEq(fromConfig.configId, "model", "configId extracted")
+assertEq(fromConfig.currentValue, "kimi-code/k3.2-flash", "config currentValue extracted")
+assertEq(fromConfig.options.len, 2, "non-model configOptions ignored")
+assertEq(fromConfig.options[1].label, "K3.1 Pro", "config option label used")
+
+let groupedConfig = %*[
+  {"id": "model", "type": "select", "currentValue": "b/m2",
+   "options": [
+     {"name": "Group A", "options": [{"value": "a/m1", "name": "M1"}]},
+     {"value": "b/m2", "name": "M2"}
+   ]}
+]
+let fromGrouped = parseAcpConfigModels(groupedConfig)
+assertEq(fromGrouped.found and fromGrouped.options.len == 2, true,
+         "grouped config options flattened")
+
+let sessionModels = %*{
+  "currentModelId": "auto",
+  "availableModels": [
+    {"modelId": "auto", "name": "Auto", "description": "Let agent choose"},
+    {"modelId": "gemini-3.8-flash", "name": "gemini-3.8-flash"}
+  ]
+}
+let fromModels = parseAcpSessionModels(sessionModels)
+assertEq(fromModels.found and fromModels.currentValue == "auto" and
+         fromModels.options.len == 2 and fromModels.options[1].value == "gemini-3.8-flash", true,
+         "session models block parsed")
+
+# --- Kimi config.toml model detection ---
+let kimiToml = """
+default_model = "kimi-code/k3.2-flash"
+
+[providers."managed:kimi-code"]
+default_model = "should-not-use"
+
+[models."kimi-code/k3.2-flash"]
+model = "k3.2-flash"
+display_name = "K3.2 Flash"
+"""
+assertEq(parseKimiTomlModel(kimiToml), "K3.2 Flash",
+         "kimi config.toml display_name preferred")
+let kimiTomlNoDisplay = "default_model = \"kimi-code/k3\"\n[models.\"kimi-code/k3\"]\nmodel = \"k3\"\n"
+assertEq(parseKimiTomlModel(kimiTomlNoDisplay), "kimi-code/k3",
+         "kimi config.toml falls back to default_model id")
 
 echo "All AI thread tests passed!"

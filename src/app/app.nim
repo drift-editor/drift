@@ -123,6 +123,11 @@ type
 
     # AI Thread
     aiThread: AIThread
+    acpModelOptions: seq[AcpModelOption]
+    acpModelConfigId: string
+    acpCurrentModelValue: string
+    acpModelsReported: bool
+    pendingAcpModelPicker: bool
 
     # Diff View
     diffView: DiffView
@@ -372,7 +377,8 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   app.aiPanel.onStop = proc() =
     if app.aiThread != nil:
       app.aiThread.cancel()
-  app.aiPanel.showModelControls = isHttpAgent(config.aiAgent)
+  app.aiPanel.acpModelMode = not isHttpAgent(config.aiAgent)
+  app.aiPanel.showModelControls = true
   app.aiPanel.onAgentMenu = proc(x, y: int) =
     app.contextMenu.clear()
     app.contextMenu.addItem("newchat", "New Chat", proc() =
@@ -389,7 +395,10 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     app.contextMenu.showAt(x, y, app.width, app.height)
     discard app.interaction.consume()
   app.aiPanel.onModelMenu = proc(x, y: int) =
-    app.showUnifiedModelDialog()
+    if isHttpAgent(app.config.aiAgent):
+      app.showUnifiedModelDialog()
+    else:
+      app.showAcpModelDialog()
   app.aiPanel.onPlanModeToggle = proc() =
     app.aiPanel.planMode = not app.aiPanel.planMode
     if app.aiThread != nil:
@@ -1289,6 +1298,21 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       of amkCancel:
         app.aiPanel.finalizeMessage()
         app.aiPanel.isStreaming = false
+      of amkModelsChanged:
+        app.acpModelOptions = resp.modelOptions
+        app.acpModelConfigId = resp.configId
+        app.acpCurrentModelValue = resp.text
+        app.acpModelsReported = true
+        app.refreshAiIdentity()
+        if app.pendingAcpModelPicker:
+          app.pendingAcpModelPicker = false
+          app.showAcpModelDialog()
+      of amkModelChanged:
+        app.acpCurrentModelValue = resp.text
+        app.refreshAiIdentity()
+      of amkModelError:
+        app.pendingAcpModelPicker = false
+        discard app.notificationManager.error(resp.error)
       of amkError:
         stderr.writeLine("[app] AI error: " & resp.error)
         app.aiPanel.appendText("Error: " & resp.error)
@@ -1297,6 +1321,12 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         discard app.notificationManager.error("AI: " & resp.error)
         # Thread has exited or is unusable; clear it so the next send creates a fresh one.
         app.aiThread = nil
+        app.acpModelOptions = @[]
+        app.acpModelConfigId = ""
+        app.acpCurrentModelValue = ""
+        app.acpModelsReported = false
+        app.pendingAcpModelPicker = false
+        app.refreshAiIdentity()
       else:
         discard
 

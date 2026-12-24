@@ -47,8 +47,7 @@ proc activeAiModelName(config: cfg.AppConfig): string =
   if config.aiAgent.toLowerAscii() == "builtin":
     let (_, model) = cfg.effectiveModel(config)
     return model
-  let detected = detectAIModel(config.aiAgent, getCurrentDir())
-  if detected.len > 0: detected else: config.aiModel
+  return detectAIModel(config.aiAgent, getCurrentDir())
 
 proc aiSubtitle(config: cfg.AppConfig): string =
   let agent = agentLabel(config.aiAgent)
@@ -63,8 +62,22 @@ proc aiSubtitle(config: cfg.AppConfig): string =
   return agent
 
 proc refreshAiIdentity(app: App) =
-  app.aiPanel.subtitle = aiSubtitle(app.config)
-  app.aiPanel.activeModelName = activeAiModelName(app.config)
+  if isHttpAgent(app.config.aiAgent):
+    app.aiPanel.subtitle = aiSubtitle(app.config)
+    app.aiPanel.activeModelName = activeAiModelName(app.config)
+    return
+  var modelLabel = ""
+  if app.acpCurrentModelValue.len > 0:
+    modelLabel = app.acpCurrentModelValue
+    for opt in app.acpModelOptions:
+      if opt.value == app.acpCurrentModelValue:
+        modelLabel = opt.label
+        break
+  if modelLabel.len == 0:
+    modelLabel = activeAiModelName(app.config)
+  let agent = agentLabel(app.config.aiAgent)
+  app.aiPanel.subtitle = if modelLabel.len > 0: agent & " — " & modelLabel else: agent
+  app.aiPanel.activeModelName = modelLabel
 
 proc refreshAiContextChips*(app: App) =
   ## Mirror the editor context that will be sent with the next prompt as
@@ -160,8 +173,14 @@ proc applyAgent(app: App, agentId: string) =
     app.aiThread = nil
   app.aiPanel.clearChat()
   app.aiPanel.placeholder = aiPlaceholder(agentId)
+  app.acpModelOptions = @[]
+  app.acpModelConfigId = ""
+  app.acpCurrentModelValue = ""
+  app.acpModelsReported = false
+  app.pendingAcpModelPicker = false
+  app.aiPanel.acpModelMode = not isHttpAgent(agentId)
+  app.aiPanel.showModelControls = true
   app.refreshAiIdentity()
-  app.aiPanel.showModelControls = isHttpAgent(agentId)
   app.refreshThinkingControls()
   app.ensureBuiltinApiKey(proc() =
     try:
@@ -275,6 +294,37 @@ proc showUnifiedModelDialog(app: App) =
     app.modelSelectDialog.enabledModels = app.config.aiEnabledModels
   app.modelSelectDialog.show(app.config.aiModelPreset, activeProvider, activeModel)
   discard app.interaction.consume()
+
+proc showAcpModelDialog(app: App) =
+  ## Show the model picker for an external ACP agent using the models reported
+  ## by its live session. Starts the session first when needed.
+  if app.acpModelsReported and app.acpModelOptions.len == 0:
+    discard app.notificationManager.info("This agent does not advertise switchable models over ACP")
+    return
+  if app.acpModelOptions.len > 0:
+    var pairs: seq[tuple[value, label: string]] = @[]
+    for opt in app.acpModelOptions:
+      pairs.add((opt.value, opt.label))
+    app.modelSelectDialog.title = agentLabel(app.config.aiAgent) & " Model"
+    app.modelSelectDialog.onSelectAcpModel = proc(value: string) =
+      if app.aiThread != nil:
+        app.aiThread.setAcpModel(value, app.acpModelConfigId)
+    app.modelSelectDialog.showAcpModels(pairs, app.acpCurrentModelValue)
+    app.modelSelectDialog.centerOnScreen(app.width, app.height)
+    discard app.interaction.consume()
+    return
+  let wasPending = app.pendingAcpModelPicker
+  app.pendingAcpModelPicker = true
+  if app.aiThread == nil:
+    try:
+      app.aiThread = newAIThread(app.config, aiWorkspaceRoot(app))
+    except CatchableError as e:
+      app.pendingAcpModelPicker = false
+      discard app.notificationManager.error("Failed to start AI: " & e.msg)
+      return
+  if not wasPending:
+    discard app.notificationManager.info("Loading models from " &
+      agentLabel(app.config.aiAgent) & "...")
 
 proc showModelActionMenu(app: App, providerId, model: string) =
   ## Show the action menu for a selected model.

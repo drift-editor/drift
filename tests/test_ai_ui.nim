@@ -571,4 +571,54 @@ block:
   check(narrowLayout.modelBtn.x + narrowLayout.modelBtn.w <= narrowLayout.moreBtn.x,
         "narrow model and overflow buttons do not overlap")
 
+# --- ACP model picker mode --------------------------------------------------
+block:
+  var dlg = newModelSelectDialog(font)
+  var picked = ""
+  var toggled = 0
+  dlg.enabledModels = @["other/model"]  # built-in filter must not disable ACP rows
+  dlg.onSelectAcpModel = proc(value: string) = picked = value
+  dlg.onToggleModel = proc(p, m: string, e: bool) = inc toggled
+  let opts = @[
+    (value: "kimi-code/k3.2-flash", label: "K3.2 Flash"),
+    (value: "kimi-code/k3.1-pro", label: "K3.1 Pro")
+  ]
+  dlg.showAcpModels(opts, "kimi-code/k3.1-pro")
+  check(dlg.isVisible and dlg.acpMode, "ACP model dialog opens in ACP mode")
+  check(dlg.selectedIndex == 1 and dlg.items.len == 2,
+        "ACP dialog preselects current model without Auto row")
+
+  discard dlg.handleInput(Event(kind: KeyDownEvent, key: KeySpace))
+  check(toggled == 0, "Space does not toggle enablement in ACP mode")
+  discard dlg.handleInput(Event(kind: KeyDownEvent, key: KeyEnter))
+  check(picked == "kimi-code/k3.1-pro" and not dlg.isVisible,
+        "Enter picks highlighted ACP model and closes dialog")
+
+  dlg.showAcpModels(opts, "kimi-code/k3.2-flash")
+  discard dlg.handleInput(Event(kind: MouseDownEvent, x: dlg.bounds.x + 20,
+                                y: dlg.bounds.y + 44 + 28 + 14,
+                                button: LeftButton, clicks: 1))
+  check(picked == "kimi-code/k3.1-pro" and not dlg.isVisible,
+        "click picks ACP model row")
+
+  dlg.setModels(@[("deepseek", "deepseek-v4-flash", "DeepSeek")])
+  check(not dlg.acpMode, "setModels switches dialog back out of ACP mode")
+
+block:
+  let p = newAIPanel("Ask AI...")
+  p.showModelControls = true
+  p.acpModelMode = true
+  p.activeModelName = "K3.2 Flash"
+  p.modelPreset = "lightweight"
+  const Bounds = rect(0, 0, 420, 420)
+  drawn.setLen 0
+  p.render(font, Bounds)
+  var sawPlainModel = false
+  var sawPresetSuffix = false
+  for rec in drawn:
+    if rec.text == "K3.2 Flash": sawPlainModel = true
+    if rec.text.contains("· Light"): sawPresetSuffix = true
+  check(sawPlainModel and not sawPresetSuffix,
+        "ACP toolbar shows model name without Light/Heavy preset suffix")
+
 echo "All AI UI tests passed!"

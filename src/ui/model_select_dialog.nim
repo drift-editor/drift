@@ -3,6 +3,8 @@
 ## Shows an "Auto" item plus all built-in models. Models assigned to the
 ## lightweight/heavyweight preset get a badge. Selecting a model triggers an
 ## action menu (Set as Light / Set as Heavy / Set API Key) via callback.
+## In ACP mode (`showAcpModels`), lists models reported by an external agent
+## and selecting one calls `onSelectAcpModel` with its option value.
 
 import std/strutils
 import uirelays
@@ -42,9 +44,12 @@ type
     selectedIndex*: int
     scrollOffset*: int
     enabledModels*: seq[string]
+    acpMode*: bool
+    acpCurrentValue*: string
     onSelectAuto*: proc()
     onSelectModel*: proc(providerId, model: string)
     onToggleModel*: proc(providerId, model: string, enabled: bool)
+    onSelectAcpModel*: proc(value: string)
 
 proc newModelSelectDialog*(font: Font): ModelSelectDialog =
   ModelSelectDialog(
@@ -60,9 +65,12 @@ proc newModelSelectDialog*(font: Font): ModelSelectDialog =
     selectedIndex: 0,
     scrollOffset: 0,
     enabledModels: @[],
+    acpMode: false,
+    acpCurrentValue: "",
     onSelectAuto: nil,
     onSelectModel: nil,
-    onToggleModel: nil
+    onToggleModel: nil,
+    onSelectAcpModel: nil
   )
 
 proc centerOnScreen*(dialog: ModelSelectDialog, screenWidth, screenHeight: int) =
@@ -88,12 +96,30 @@ proc hide*(dialog: ModelSelectDialog) =
 
 proc setModels*(dialog: ModelSelectDialog,
                 allModels: seq[tuple[providerId, model, label: string]]) =
+  dialog.acpMode = false
+  dialog.acpCurrentValue = ""
   dialog.items = @[]
   dialog.items.add(ModelSelectItem(kind: msiAuto, providerId: "", model: "", label: "Auto"))
   for m in allModels:
     dialog.items.add(ModelSelectItem(kind: msiModel, providerId: m.providerId, model: m.model, label: m.label))
   if dialog.selectedIndex >= dialog.items.len:
     dialog.selectedIndex = max(0, dialog.items.len - 1)
+
+proc showAcpModels*(dialog: ModelSelectDialog,
+                    options: seq[tuple[value, label: string]], currentValue: string) =
+  ## Show a model list reported by an ACP agent, with `currentValue` preselected.
+  dialog.acpMode = true
+  dialog.acpCurrentValue = currentValue
+  dialog.items = @[]
+  dialog.selectedIndex = 0
+  for opt in options:
+    if opt.value == currentValue:
+      dialog.selectedIndex = dialog.items.len
+    dialog.items.add(ModelSelectItem(kind: msiModel, providerId: "",
+                                     model: opt.value, label: opt.label))
+  let visibleRows = (dialog.bounds.h - 44 - 16) div ItemHeight
+  dialog.scrollOffset = max(0, dialog.selectedIndex - visibleRows + 1)
+  dialog.isVisible = true
 
 proc isLightModel*(dialog: ModelSelectDialog, providerId, model: string): bool =
   providerId.len > 0 and model.len > 0 and
@@ -130,7 +156,10 @@ proc handleInput*(dialog: ModelSelectDialog, event: Event): bool =
     of KeyEnter:
       if dialog.selectedIndex >= 0 and dialog.selectedIndex < dialog.items.len:
         let item = dialog.items[dialog.selectedIndex]
-        if item.kind == msiAuto:
+        if dialog.acpMode:
+          if dialog.onSelectAcpModel != nil:
+            dialog.onSelectAcpModel(item.model)
+        elif item.kind == msiAuto:
           if dialog.onSelectAuto != nil:
             dialog.onSelectAuto()
         else:
@@ -149,7 +178,7 @@ proc handleInput*(dialog: ModelSelectDialog, event: Event): bool =
       dialog.scrollOffset = max(dialog.scrollOffset, dialog.selectedIndex - dialog.listH div ItemHeight + 1)
       return true
     of KeySpace:
-      if dialog.selectedIndex >= 0 and dialog.selectedIndex < dialog.items.len:
+      if not dialog.acpMode and dialog.selectedIndex >= 0 and dialog.selectedIndex < dialog.items.len:
         let item = dialog.items[dialog.selectedIndex]
         if item.kind == msiModel and dialog.onToggleModel != nil:
           dialog.onToggleModel(item.providerId, item.model, not dialog.isModelEnabled(item.providerId, item.model))
@@ -170,7 +199,10 @@ proc handleInput*(dialog: ModelSelectDialog, event: Event): bool =
       let index = relativeY div ItemHeight
       if index >= 0 and index < dialog.items.len:
         let item = dialog.items[index]
-        if item.kind == msiAuto:
+        if dialog.acpMode:
+          if dialog.onSelectAcpModel != nil:
+            dialog.onSelectAcpModel(item.model)
+        elif item.kind == msiAuto:
           if dialog.onSelectAuto != nil:
             dialog.onSelectAuto()
         else:
@@ -231,7 +263,7 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
   for i, item in dialog.items:
     if y + ItemHeight > listY0 and y < listY0 + listH0:
       let isSelected = i == dialog.selectedIndex
-      let isEnabled = item.kind == msiAuto or dialog.isModelEnabled(item.providerId, item.model)
+      let isEnabled = dialog.acpMode or item.kind == msiAuto or dialog.isModelEnabled(item.providerId, item.model)
       let rowBg = if isSelected: accentC else: bg
       let rowFg = if isSelected:
         color(255, 255, 255, 255)
@@ -243,8 +275,13 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
       let labelX = listX + 8
       discard dialog.font.drawText(labelX, y + 6, item.label, rowFg, rowBg)
 
-      # Badges for Light / Heavy assignments and disabled indicator
-      if item.kind == msiModel:
+      # Badges for ACP active model, or Light / Heavy assignments and disabled indicator
+      if dialog.acpMode:
+        if item.model == dialog.acpCurrentValue:
+          discard renderBadgeRight(dialog.font, "Active", listX + listW - BadgeMargin, y + 4,
+                                   if isSelected: color(255, 255, 255, 60) else: color(accentC.r, accentC.g, accentC.b, 40),
+                                   rowFg)
+      elif item.kind == msiModel:
         var badgeRightX = listX + listW - BadgeMargin
         if not isEnabled:
           badgeRightX = renderBadgeRight(dialog.font, "Disabled",
@@ -264,7 +301,8 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
     y += ItemHeight
 
   # Hint
-  let hint = "Enter to select, Space to toggle, Esc to cancel"
+  let hint = if dialog.acpMode: "Enter to select, Esc to cancel"
+             else: "Enter to select, Space to toggle, Esc to cancel"
   let hintW = dialog.font.measureText(hint).w
   discard dialog.font.drawText(dialog.bounds.x + (dialog.bounds.w - hintW) div 2,
                                dialog.bounds.y + dialog.bounds.h - 14 - fm.lineHeight,

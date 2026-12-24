@@ -2,7 +2,7 @@
 ## Communicates with Kimi Code CLI via ACP (Agent Communication Protocol)
 ## ACP is JSON-RPC 2.0 over stdio.
 
-import std/[options, json, os, osproc, strutils, streams, atomics, cmdline]
+import std/[options, json, os, osproc, strutils, streams, atomics, cmdline, times]
 when defined(windows):
   import std/winlean
 else:
@@ -30,11 +30,22 @@ type
     amkShutdown
     amkCancel
     amkTogglePlanMode
+    amkSetModel          ## UI -> thread: switch ACP model (text=value, configId=option id or "" for set_model)
+    amkModelsChanged     ## thread -> UI: full ACP model list (modelOptions, text=current value, configId)
+    amkModelChanged      ## thread -> UI: current ACP model changed (text=current value)
+    amkModelError        ## thread -> UI: non-fatal model switch failure (error)
+
+  AcpModelOption* = object
+    value*: string        ## modelId or config option value
+    label*: string        ## Display name
+    description*: string
 
   AIMessage* = object
     kind*: AIMessageKind
     text*: string
     error*: string
+    configId*: string
+    modelOptions*: seq[AcpModelOption]
     previewPath*: string    ## For amkEditPreview: the file path
     previewOld*: string     ## For amkEditPreview: original content
     previewNew*: string     ## For amkEditPreview: proposed new content
@@ -479,12 +490,73 @@ proc isTransientAcpError*(msg: string): bool =
   "internal service failure" in m or "temporarily unavailable" in m or
   "connection refused" in m or "econnrefused" in m or "timeout" in m
 
+proc appendConfigOptionEntries(items: JsonNode, options: var seq[AcpModelOption]) =
+  if items.isNil or items.kind != JArray:
+    return
+  for entry in items:
+    if entry.isNil or entry.kind != JObject:
+      continue
+    if entry.hasKey("options") and entry["options"].kind == JArray:
+      appendConfigOptionEntries(entry["options"], options)
+      continue
+    let value = entry{"value"}.getStr("")
+    if value.len == 0:
+      continue
+    var label = entry{"name"}.getStr("")
+    if label.len == 0:
+      label = value
+    options.add(AcpModelOption(value: value, label: label,
+                               description: entry{"description"}.getStr("")))
+
+proc parseAcpConfigModels*(configOptions: JsonNode):
+    tuple[found: bool, configId: string, currentValue: string, options: seq[AcpModelOption]] =
+  ## Extract the model selector from ACP configOptions (Kimi, OpenCode, etc.).
+  if configOptions.isNil or configOptions.kind != JArray:
+    return
+  for opt in configOptions:
+    if opt.isNil or opt.kind != JObject:
+      continue
+    let category = opt{"category"}.getStr("")
+    let id = opt{"id"}.getStr("")
+    if category != "model" and id != "model":
+      continue
+    if not opt.hasKey("options"):
+      continue
+    result.configId = if id.len > 0: id else: "model"
+    result.currentValue = opt{"currentValue"}.getStr("")
+    appendConfigOptionEntries(opt["options"], result.options)
+    result.found = result.options.len > 0
+    return
+
+proc parseAcpSessionModels*(modelsNode: JsonNode):
+    tuple[found: bool, currentValue: string, options: seq[AcpModelOption]] =
+  ## Extract available models from the ACP session/new `models` block (e.g. Gemini).
+  if modelsNode.isNil or modelsNode.kind != JObject:
+    return
+  result.currentValue = modelsNode{"currentModelId"}.getStr("")
+  let available = modelsNode{"availableModels"}
+  if available.isNil or available.kind != JArray:
+    return
+  for item in available:
+    if item.isNil or item.kind != JObject:
+      continue
+    let value = item{"modelId"}.getStr("")
+    if value.len == 0:
+      continue
+    var label = item{"name"}.getStr("")
+    if label.len == 0:
+      label = value
+    result.options.add(AcpModelOption(value: value, label: label,
+                                      description: item{"description"}.getStr("")))
+  result.found = result.options.len > 0
+
 proc createAcpSession(p: Process; readerChan: SPSChannel[string];
                       lineBuffer: var string; nextId: var int;
                       workspaceRoot: string; maxAttempts = 4):
-                     tuple[sessionId, error: string] =
+                     tuple[sessionId, error: string, payload: JsonNode] =
   ## Request a new ACP session, retrying transient service failures with
-  ## backoff. Returns either a sessionId or the last error message.
+  ## backoff. Returns either a sessionId or the last error message, plus the
+  ## raw session/new result payload (which may carry models/configOptions).
   var attempts = 0
   while attempts < maxAttempts:
     inc attempts
@@ -499,6 +571,7 @@ proc createAcpSession(p: Process; readerChan: SPSChannel[string];
            j["id"].getInt() == reqId:
           if j.hasKey("result") and j["result"].hasKey("sessionId"):
             result.sessionId = j["result"]["sessionId"].getStr()
+            result.payload = j["result"]
             done = true
           elif j.hasKey("error"):
             let errMsg = j["error"]["message"].getStr()
@@ -589,8 +662,103 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
         stderr.writeLine("[ai-thread] tool_call_start")
       of "tool_call_progress":
         discard
+      of "config_option_update":
+        if update.hasKey("configOptions"):
+          let parsed = parseAcpConfigModels(update["configOptions"])
+          if parsed.found:
+            t.sendResponse(AIMessage(kind: amkModelsChanged,
+              modelOptions: parsed.options, text: parsed.currentValue,
+              configId: parsed.configId))
+      of "current_model_update":
+        let modelId = update{"modelId"}.getStr("")
+        if modelId.len > 0:
+          t.sendResponse(AIMessage(kind: amkModelChanged, text: modelId))
       else:
         discard
+
+proc emitModelsFromSessionResult(t: AIThread, payload: JsonNode): string =
+  ## Publish ACP model state carried by a session/new result. Returns the
+  ## reported current model value (or "" when the agent exposes no model list).
+  if payload.isNil or payload.kind != JObject:
+    return ""
+  if payload.hasKey("configOptions"):
+    let parsed = parseAcpConfigModels(payload["configOptions"])
+    if parsed.found:
+      t.sendResponse(AIMessage(kind: amkModelsChanged, modelOptions: parsed.options,
+                               text: parsed.currentValue, configId: parsed.configId))
+      return parsed.currentValue
+  if payload.hasKey("models"):
+    let parsed = parseAcpSessionModels(payload["models"])
+    if parsed.found:
+      t.sendResponse(AIMessage(kind: amkModelsChanged, modelOptions: parsed.options,
+                               text: parsed.currentValue, configId: ""))
+      return parsed.currentValue
+  return ""
+
+proc callAcpRpc(t: AIThread, p: Process, readerChan: SPSChannel[string],
+                lineBuffer: var string, nextId: var int,
+                sessionId: var string, sessionDone: var bool,
+                pendingTurnId: var int, cancelled: bool,
+                rpcMethod: string, params: JsonNode, timeoutSec = 15.0):
+               tuple[result: JsonNode, error: string] =
+  ## Send a JSON-RPC request and pump incoming traffic until its response arrives,
+  ## so streaming chunks or permission requests are not dropped while waiting.
+  let reqId = nextId
+  nextId = sendJsonRpc(p, nextId, rpcMethod, params)
+  var done = false
+  var rpcResult: JsonNode = nil
+  var rpcError = ""
+  let deadline = epochTime() + timeoutSec
+  while not done and epochTime() < deadline:
+    drainReader(readerChan, lineBuffer):
+      if j.hasKey("id") and j["id"].kind == JInt and j["id"].getInt() == reqId:
+        if j.hasKey("result"):
+          rpcResult = j["result"]
+          done = true
+        elif j.hasKey("error"):
+          rpcError = j["error"]{"message"}.getStr("RPC error")
+          done = true
+      else:
+        handleAgentJson(t, p, j, sessionId, sessionDone, pendingTurnId, cancelled)
+    if done:
+      break
+    if t.shuttingDown.load(moAcquire):
+      return (nil, "agent shutting down")
+    if peekExitCode(p) != -1:
+      return (nil, "agent process exited")
+    sleep(5)
+  if not done:
+    return (nil, rpcMethod & " timed out")
+  if rpcError.len > 0:
+    return (nil, rpcError)
+  return (rpcResult, "")
+
+proc applyAcpModelSelection(t: AIThread, p: Process, readerChan: SPSChannel[string],
+                            lineBuffer: var string, nextId: var int,
+                            sessionId: var string, sessionDone: var bool,
+                            pendingTurnId: var int, cancelled: bool,
+                            value, configId: string): tuple[ok: bool, error: string] =
+  if sessionId.len == 0:
+    return (false, "no active ACP session")
+  var res: tuple[result: JsonNode, error: string]
+  if configId.len > 0:
+    res = callAcpRpc(t, p, readerChan, lineBuffer, nextId, sessionId, sessionDone,
+      pendingTurnId, cancelled, "session/set_config_option",
+      %*{"sessionId": sessionId, "configId": configId, "value": value})
+  else:
+    res = callAcpRpc(t, p, readerChan, lineBuffer, nextId, sessionId, sessionDone,
+      pendingTurnId, cancelled, "session/set_model",
+      %*{"sessionId": sessionId, "modelId": value})
+  if res.error.len > 0:
+    return (false, res.error)
+  if res.result != nil and res.result.kind == JObject and res.result.hasKey("configOptions"):
+    let parsed = parseAcpConfigModels(res.result["configOptions"])
+    if parsed.found:
+      t.sendResponse(AIMessage(kind: amkModelsChanged, modelOptions: parsed.options,
+                               text: parsed.currentValue, configId: parsed.configId))
+      return (true, "")
+  t.sendResponse(AIMessage(kind: amkModelChanged, text: value))
+  return (true, "")
 
 # ---------------------------------------------------------------------------
 #  Main thread procedure
@@ -1546,6 +1714,10 @@ proc aiThreadProc(t: AIThread) {.thread.} =
   if sessionId.len == 0:
     bail("ACP session creation returned no sessionId")
 
+  var lastModelValue = ""
+  var lastModelConfigId = ""
+  discard emitModelsFromSessionResult(t, initialSession.payload)
+
   # --- Main loop ---
   while true:
     var reqMsg: AIMessage
@@ -1569,6 +1741,22 @@ proc aiThreadProc(t: AIThread) {.thread.} =
           bail("ACP session/new failed: " & fresh.error)
         sessionId = fresh.sessionId
         sessionDone = true
+        let reportedModel = emitModelsFromSessionResult(t, fresh.payload)
+        if lastModelValue.len > 0 and reportedModel != lastModelValue:
+          let re = applyAcpModelSelection(t, p, readerChan, lineBuffer, nextId,
+            sessionId, sessionDone, pendingTurnId, cancelled, lastModelValue, lastModelConfigId)
+          if not re.ok:
+            t.sendResponse(AIMessage(kind: amkModelError,
+              error: "Failed to re-apply model: " & re.error))
+      of amkSetModel:
+        let switched = applyAcpModelSelection(t, p, readerChan, lineBuffer, nextId,
+          sessionId, sessionDone, pendingTurnId, cancelled, reqMsg.text, reqMsg.configId)
+        if switched.ok:
+          lastModelValue = reqMsg.text
+          lastModelConfigId = reqMsg.configId
+        else:
+          t.sendResponse(AIMessage(kind: amkModelError,
+            error: "Failed to switch model: " & switched.error))
       of amkCancel:
         cancelCurrentTurn(p, sessionId, pendingTurnId, cancelled, readerChan)
       of amkShutdown:
@@ -1639,6 +1827,10 @@ proc cancel*(t: AIThread) =
 
 proc togglePlanMode*(t: AIThread) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkTogglePlanMode), "togglePlanMode")
+
+proc setAcpModel*(t: AIThread, value: string, configId: string = "") =
+  ## Switch the model on the running ACP session without restarting the process.
+  sendOrWarn(t.reqChan, AIMessage(kind: amkSetModel, text: value, configId: configId), "setAcpModel")
 
 proc confirmEdit*(t: AIThread, accepted: bool) =
   ## Send confirmation back to the AI thread for a pending edit preview.

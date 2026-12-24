@@ -4,6 +4,44 @@
 
 import std/[os, json, strutils]
 
+proc unquoteTomlValue(line: string): string =
+  let idx = line.find('=')
+  if idx < 0:
+    return ""
+  result = line[idx + 1 .. ^1].strip()
+  if result.len >= 2 and result[0] == '"':
+    let endQ = result.find('"', 1)
+    if endQ > 0:
+      return result[1 ..< endQ]
+  let space = result.find({' ', '\t', '#'})
+  if space >= 0:
+    result = result[0 ..< space]
+
+proc parseKimiTomlModel*(text: string): string =
+  ## Extract default_model (and its display_name if configured) from Kimi's config.toml.
+  var defaultModel = ""
+  var displayName = ""
+  var inTargetSection = false
+  var seenSection = false
+  for rawLine in text.splitLines():
+    let line = rawLine.strip()
+    if line.len == 0 or line.startsWith('#'):
+      continue
+    if line.startsWith('['):
+      seenSection = true
+      inTargetSection = false
+      if defaultModel.len > 0 and
+         (line == "[models.\"" & defaultModel & "\"]" or line == "[models." & defaultModel & "]"):
+        inTargetSection = true
+      continue
+    if not seenSection and line.startsWith("default_model"):
+      defaultModel = unquoteTomlValue(line)
+    elif inTargetSection and line.startsWith("display_name"):
+      displayName = unquoteTomlValue(line)
+  if displayName.len > 0:
+    return displayName
+  return defaultModel
+
 proc homeConfigPath(tool: string): string =
   getHomeDir() / "." & tool / "config.json"
 
@@ -44,6 +82,14 @@ proc detectAIModel*(providerId, workspaceRoot: string): string =
 
   case provider
   of "kimi":
+    let tomlPath = getHomeDir() / ".kimi-code" / "config.toml"
+    if fileExists(tomlPath):
+      try:
+        let fromToml = parseKimiTomlModel(readFile(tomlPath))
+        if fromToml.len > 0:
+          return fromToml
+      except CatchableError:
+        discard
     paths.add(homeConfigPath("kimi-code"))
   of "claude":
     paths.add(homeConfigPath("claude-code"))
