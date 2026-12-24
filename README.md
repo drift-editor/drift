@@ -10,7 +10,7 @@ A lightweight IDE/text editor written in Nim, built on [uirelays](https://github
 
 | Current Editor | Markdown Preview | Side-by-Side Diff |
 |---|---|---|
-| ![Drift Editor current UI](./screenshots/current.png) | ![Markdown live preview](./screenshots/markdown-preview.png) | ![Side-by-side diff view](./screenshots/diff-view.png) |
+| ![Drift Editor current UI](./Screenshot.png) | ![Markdown live preview](./screenshots/markdown-preview.png) | ![Side-by-side diff view](./screenshots/diff-view.png) |
 
 ## Features
 
