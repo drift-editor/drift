@@ -420,24 +420,25 @@ proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
   if bounds.w > 0 and bounds.h > 0:
     fillRect(rect(bounds.x + bounds.w - 1, bounds.y, 1, bounds.h), borderC)
 
-  let fm = font.getFontMetrics()
-  let lineH = max(1, fm.lineHeight)
+  let fm = uiFont.getFontMetrics()
+  let uiLineH = max(1, fm.lineHeight)
+  let lineH = max(1, font.getFontMetrics().lineHeight)
   let flatVars = panel.flattenVariables()
   let layout = computeDebugPanelLayout(bounds, panel.frames.len,
                                        flatVars.len, panel.output.len)
 
   # Status line
   if layout.statusRect.h > 0:
-    let statusY = centeredTextY(layout.statusRect, lineH)
+    let statusY = centeredTextY(layout.statusRect, uiLineH)
     let statusLabel = "Status: "
-    discard drawText(font, bounds.x + DbgHorizontalPad, statusY, statusLabel,
+    discard drawText(uiFont, bounds.x + DbgHorizontalPad, statusY, statusLabel,
                      textMuted, color(0, 0, 0, 0))
-    let statusX = bounds.x + DbgHorizontalPad + measureText(font, statusLabel).w + 4
+    let statusX = bounds.x + DbgHorizontalPad + measureText(uiFont, statusLabel).w + 4
     let statusColor = case panel.state
       of dssRunning: successC
       of dssStopped, dssError, dssTerminated: errorC
       else: textMuted
-    discard drawText(font, statusX, statusY, panel.state.statusString(),
+    discard drawText(uiFont, statusX, statusY, panel.state.statusString(),
                      statusColor, color(0, 0, 0, 0))
 
   let statusDividerY = bounds.y + DbgTopPad + DbgStatusHeight
@@ -450,7 +451,7 @@ proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
     fillRect(rect(bounds.x + 4, layout.varHeaderRect.y,
                   max(0, bounds.w - 8), 1), borderC)
   if layout.stackHeaderRect.h > 0:
-    drawSectionHeader("CALL STACK", layout.stackHeaderRect, font, textMuted)
+    drawSectionHeader("CALL STACK", layout.stackHeaderRect, uiFont, textMuted)
 
   let stackRect = layout.stackContentRect
   if stackRect.h > 0:
@@ -472,13 +473,13 @@ proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
         frame.name
       let maxW = max(0, stackRect.w - 24)
       var displayText = frameText
-      while displayText.len > 3 and measureText(font, displayText).w > maxW:
+      while displayText.len > 3 and measureText(uiFont, displayText).w > maxW:
         displayText.setLen(displayText.len - 1)
       if displayText != frameText:
         displayText.add("...")
 
-      discard drawText(font, stackRect.x + 12,
-                       centeredTextY(rowBounds, lineH), displayText, textC,
+      discard drawText(uiFont, stackRect.x + 12,
+                       centeredTextY(rowBounds, uiLineH), displayText, textC,
                        color(0, 0, 0, 0))
     restoreState()
 
@@ -487,7 +488,7 @@ proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
     if layout.consoleHeaderRect.h > 0:
       fillRect(rect(bounds.x + 4, layout.consoleHeaderRect.y,
                     max(0, bounds.w - 8), 1), borderC)
-    drawSectionHeader("VARIABLES", layout.varHeaderRect, font, textMuted)
+    drawSectionHeader("VARIABLES", layout.varHeaderRect, uiFont, textMuted)
 
   let varsRect = layout.varContentRect
   if varsRect.h > 0:
@@ -511,19 +512,19 @@ proc render*(panel: DebugPanel; bounds: Rect; font: Font; uiFont: Font) =
       let label = displayLabel(node)
       let maxW = max(0, varsRect.w - (indentX - varsRect.x) - 12)
       var displayText = prefix & label
-      while displayText.len > 3 and measureText(font, displayText).w > maxW:
+      while displayText.len > 3 and measureText(uiFont, displayText).w > maxW:
         displayText.setLen(displayText.len - 1)
       if displayText != (prefix & label):
         displayText.add("...")
 
       let textColor = if node.canExpand: textC else: textMuted
-      discard drawText(font, indentX, centeredTextY(rowBounds, lineH),
+      discard drawText(uiFont, indentX, centeredTextY(rowBounds, uiLineH),
                        displayText, textColor, color(0, 0, 0, 0))
     restoreState()
 
   # Debug console
   if layout.consoleHeaderRect.h > 0:
-    drawSectionHeader("DEBUG CONSOLE", layout.consoleHeaderRect, font, textMuted)
+    drawSectionHeader("DEBUG CONSOLE", layout.consoleHeaderRect, uiFont, textMuted)
 
   let consoleRect = layout.consoleContentRect
   if consoleRect.h > 0:

@@ -136,12 +136,14 @@ proc render*(panel: DiagnosticsPanel; bounds: Rect; font: Font; uiFont: Font) =
   fillRect(bounds, bg)
   fillRect(rect(bounds.x + bounds.w - 1, bounds.y, 1, bounds.h), borderC)
 
+  let fm = uiFont.getFontMetrics()
+
   if panel.store.data.len == 0:
     let msg  = "No problems detected"
-    let msgW = measureText(font, msg).w
-    discard drawText(font,
+    let msgW = measureText(uiFont, msg).w
+    discard drawText(uiFont,
       bounds.x + (bounds.w - msgW) div 2,
-      bounds.y + bounds.h div 2 - 8,
+      bounds.y + (bounds.h - fm.lineHeight) div 2,
       msg, textMuted, color(0, 0, 0, 0))
     return
 
@@ -161,6 +163,7 @@ proc render*(panel: DiagnosticsPanel; bounds: Rect; font: Font; uiFont: Font) =
   for r in rows:
     let rowH      = if r.kind == rkGroup: DpGroupHeight else: DpEntryHeight
     let rowBounds = rect(bounds.x, y, bounds.w, rowH)
+    let textY     = y + (rowH - fm.lineHeight) div 2
 
     if rowI == panel.hoverRow:
       fillRect(rowBounds, bgHover)
@@ -172,19 +175,19 @@ proc render*(panel: DiagnosticsPanel; bounds: Rect; font: Font; uiFont: Font) =
       let fileName = extractFilename(r.uri)
       let dirPart  = parentDir(r.uri)
       let nameX    = bounds.x + 26
-      let nameW    = measureText(font, fileName).w
-      discard drawText(font, nameX, y + 5, fileName, textC, color(0, 0, 0, 0))
+      let nameW    = measureText(uiFont, fileName).w
+      discard drawText(uiFont, nameX, textY, fileName, textC, color(0, 0, 0, 0))
 
       if dirPart.len > 0 and dirPart != ".":
         let pathX    = nameX + nameW + 6
         let maxPathW = bounds.w - (pathX - bounds.x) - 40
-        discard drawText(font, pathX, y + 5,
-          truncateText(dirPart, font, maxPathW), textMuted, color(0, 0, 0, 0))
+        discard drawText(uiFont, pathX, textY,
+          truncateText(dirPart, uiFont, maxPathW), textMuted, color(0, 0, 0, 0))
 
       let cntText = "(" & $panel.store.data[r.uri].len & ")"
-      discard drawText(font,
-        bounds.x + bounds.w - measureText(font, cntText).w - 8,
-        y + 5, cntText, textMuted, color(0, 0, 0, 0))
+      discard drawText(uiFont,
+        bounds.x + bounds.w - measureText(uiFont, cntText).w - 8,
+        textY, cntText, textMuted, color(0, 0, 0, 0))
 
     else:
       let e      = r.entry
@@ -195,20 +198,20 @@ proc render*(panel: DiagnosticsPanel; bounds: Rect; font: Font; uiFont: Font) =
 
       let msgX    = dotX + 14
       let locText = $(e.line + 1) & ":" & $(e.col + 1)
-      let locW    = measureText(font, locText).w
-      let srcW    = if e.source.len > 0: measureText(font, e.source).w + 6 else: 0
+      let locW    = measureText(uiFont, locText).w
+      let srcW    = if e.source.len > 0: measureText(uiFont, e.source).w + 6 else: 0
       let maxMsgW = bounds.w - (msgX - bounds.x) - locW - srcW - 16
-      discard drawText(font, msgX, y + 3,
-        truncateText(e.message, font, maxMsgW), textC, color(0, 0, 0, 0))
+      discard drawText(uiFont, msgX, textY,
+        truncateText(e.message, uiFont, maxMsgW), textC, color(0, 0, 0, 0))
 
       if e.source.len > 0:
-        discard drawText(font,
+        discard drawText(uiFont,
           bounds.x + bounds.w - locW - srcW - 8,
-          y + 3, e.source, textMuted, color(0, 0, 0, 0))
+          textY, e.source, textMuted, color(0, 0, 0, 0))
 
-      discard drawText(font,
+      discard drawText(uiFont,
         bounds.x + bounds.w - locW - 8,
-        y + 3, locText, textMuted, color(0, 0, 0, 0))
+        textY, locText, textMuted, color(0, 0, 0, 0))
 
     y    += rowH
     rowI += 1
