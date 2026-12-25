@@ -69,6 +69,7 @@ proc lspThreadProc(t: LSPThread) {.thread.} =
     var diagBuffer: seq[JsonNode] = @[]
     var msgBuffer: seq[tuple[msg: string, msgType: int]] = @[]
     var lastDidChangeTime: Table[string, int64] = initTable[string, int64]()
+    var pendingDidChange: Table[string, string] = initTable[string, string]()
     const DidChangeDebounceMs = 150
     template nowMs(): int64 = getMonoTime().ticks div 1_000_000
 
@@ -159,9 +160,13 @@ proc lspThreadProc(t: LSPThread) {.thread.} =
               if not lastDidChangeTime.hasKey(m.str1) or
                  now - lastDidChangeTime[m.str1] >= DidChangeDebounceMs:
                 lastDidChangeTime[m.str1] = now
+                pendingDidChange.del(m.str1)
                 asyncSpawn didChange(client, m.str1, m.str2)
+              else:
+                pendingDidChange[m.str1] = m.str2
             of lmkDidClose:
               lastDidChangeTime.del(m.str1)
+              pendingDidChange.del(m.str1)
               asyncSpawn didClose(client, m.str1)
             else: discard
 
@@ -292,6 +297,20 @@ proc lspThreadProc(t: LSPThread) {.thread.} =
             t.sendResponse(LSPMessage(kind: lmkDiagnostics, jsonData: d))
           for m in msgs:
             t.sendResponse(LSPMessage(kind: lmkShowMessage, str1: m.msg, int1: m.msgType))
+
+        if pendingDidChange.len > 0:
+          let now = nowMs()
+          var duePaths: seq[string] = @[]
+          for path, _ in pendingDidChange:
+            if not lastDidChangeTime.hasKey(path) or
+               now - lastDidChangeTime[path] >= DidChangeDebounceMs:
+              duePaths.add(path)
+          for path in duePaths:
+            let content = pendingDidChange[path]
+            pendingDidChange.del(path)
+            lastDidChangeTime[path] = now
+            hadFlushWork = true
+            asyncSpawn didChange(client, path, content)
 
         if not hadWork and not hadFlushWork:
           let sleepMs = if idleCount < IdleThreshold: FastSleepMs else: SlowSleepMs

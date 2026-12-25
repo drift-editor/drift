@@ -381,6 +381,10 @@ proc reloadBufferFromDisk(app: App; idx: int; path: string): bool =
   app.lastDiffLines[idx] = getDiffLines(path)
   app.externalChangeSuppressed.excl(path)
   app.externalChangePending.excl(path)
+  if app.lspThread != nil and app.lspThread.isReady.load(moAcquire):
+    let lang = languageIdFor(path)
+    if lang == app.lspLanguage and app.lspServerForLanguage(lang).len > 0:
+      app.lspThread.notifyDidChange(path, app.buffers[idx].ed.fullText())
   true
 
 proc handleWatchedFileModified*(app: App; path: string) =
