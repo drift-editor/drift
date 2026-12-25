@@ -518,9 +518,18 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
           discard panel.copyLastAssistantMessage())
         app.contextMenu.addSeparator()
         app.contextMenu.addItem("clear", "Clear Conversation", proc() =
-          panel.clearChat()
-          if panel.onNewSession != nil:
-            panel.onNewSession())
+          let dlg = newConfirmDialog("Clear Conversation",
+            "Clear all messages in this conversation? This cannot be undone.",
+            app.uiFont, proc(res: DialogResult) =
+              if res == drYes:
+                panel.clearChat()
+                if panel.onNewSession != nil:
+                  panel.onNewSession())
+          # Keep a destructive clear off Enter/default: Cancel is default.
+          for i in 0 ..< dlg.buttons.len:
+            dlg.buttons[i].isDefault = (dlg.buttons[i].result == drCancel)
+          dlg.centerOnScreen(app.width, app.height)
+          app.dialogManager.show(dlg))
         app.contextMenu.showAt(e.x, e.y)
         result = true
       elif fieldBounds.contains(point(e.x, e.y)):

@@ -612,4 +612,80 @@ block windowResizeMetrics:
   check(app.width == baseW + 50 and app.height == baseH + 30,
         "legacy WindowResizeEvent still updates dimensions")
 
+block clearConversationConfirmation:
+  app.uiFont = app.font
+  if app.contextMenu == nil:
+    app.contextMenu = newContextMenu(app.uiFont)
+  if app.dialogManager == nil:
+    app.dialogManager = newDialogManager()
+  app.dialogManager.hideAll()
+  app.aiPanelVisible = true
+  let cl = computeLayout(app.width, app.height, app.sidebarVisible,
+                         app.showTerminal, app.terminalHeight,
+                         app.sidebarWidth, app.aiPanelVisible,
+                         app.aiPanelWidth)
+  let el = app.editorLayoutFor(cl.editor)
+  let aiBounds = cl.rightPanel
+  let prevOnNewSession = app.aiPanel.onNewSession
+  var newSessionCalls = 0
+  app.aiPanel.onNewSession = proc() = inc newSessionCalls
+
+  proc openClearAction() =
+    app.aiPanel.messages = @[ChatMessage(role: "user", content: "keep me")]
+    app.aiPanel.invalidateBubbleCache()
+    app.aiPanel.scrollOffset = 0
+    app.aiPanel.render(app.uiFont, aiBounds)
+    app.contextMenu.hide()
+    app.rootNode = buildNodeTree(app, cl)
+    discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: aiBounds.x + 20,
+      y: aiBounds.y + 32 + 10, button: RightButton, clicks: 1), cl, el)
+    app.contextMenu.hide()
+    var clearAction: proc() = nil
+    for item in app.contextMenu.items:
+      if item.id == "clear": clearAction = item.action
+    check(clearAction != nil, "clear conversation menu action exists")
+    clearAction()
+    app.contextMenu.hide()
+
+  # 1) Escape cancels without clearing.
+  openClearAction()
+  check(app.dialogManager.isModalActive(),
+        "clear conversation opens a confirmation dialog")
+  check(app.aiPanel.messages.len == 1 and newSessionCalls == 0,
+        "opening confirmation does not clear messages yet")
+  check(app.dialogManager.handleInput(Event(kind: KeyDownEvent, key: KeyEsc)),
+        "escape handled by confirmation dialog")
+  check(not app.dialogManager.isModalActive() and
+        app.aiPanel.messages.len == 1 and newSessionCalls == 0,
+        "escape cancels clear without losing messages")
+
+  # 2) Enter triggers the default button, which is Cancel (safe for destructive).
+  openClearAction()
+  discard app.dialogManager.handleInput(Event(kind: KeyDownEvent, key: KeyEnter))
+  check(not app.dialogManager.isModalActive() and
+        app.aiPanel.messages.len == 1 and newSessionCalls == 0,
+        "enter defaults to cancel and keeps conversation")
+
+  # 3) Clicking the affirmative button clears and notifies onNewSession once.
+  openClearAction()
+  let topDlg = app.dialogManager.dialogs[^1]
+  var yesIdx = -1
+  for i, btn in topDlg.buttons:
+    if btn.result == drYes: yesIdx = i
+  check(yesIdx >= 0, "confirmation dialog has affirmative button")
+  const (bw, bh, bs) = (80, 30, 10)
+  let totalW = topDlg.buttons.len * (bw + bs) - bs
+  let bx = topDlg.bounds.x + (topDlg.bounds.w - totalW) div 2 + yesIdx * (bw + bs) + 5
+  let by = topDlg.bounds.y + topDlg.bounds.h - bh - 20 + 5
+  discard app.dialogManager.handleInput(Event(kind: MouseDownEvent, x: bx, y: by,
+    button: LeftButton, clicks: 1))
+  check(not app.dialogManager.isModalActive() and
+        app.aiPanel.messages.len == 0 and newSessionCalls == 1,
+        "confirming clear empties messages and fires onNewSession once")
+
+  app.aiPanel.onNewSession = prevOnNewSession
+  app.aiPanel.clearChat()
+  app.aiPanelVisible = false
+  app.dialogManager.hideAll()
+
 echo "All app interaction tests passed!"
