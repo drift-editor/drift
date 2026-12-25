@@ -16,7 +16,6 @@
 
 import std/[os, osproc, streams, strtabs, strutils, tables, browsers]
 when defined(windows): import std/winlean
-else: import std/posix
 import synedit
 import ansi
 when defined(posix): import pty
@@ -220,21 +219,7 @@ when defined(windows):
                 addr got, nil) == 0:
       return 0     # broken pipe: end of output
     result = got.int
-else:
-  proc waitForOutput(p: Process; timeoutMs: int): bool =
-    ## True as soon as the pipe holds something, or has reached its end. The
-    ## timeout is what lets the loop notice a request that arrives while the
-    ## process is quiet -- typed input, or Ctrl+C.
-    var fds = default(TFdSet)
-    FD_ZERO(fds)
-    FD_SET(cint(p.outputHandle), fds)
-    var tv = Timeval(tv_sec: posix.Time(timeoutMs div 1000),
-                     tv_usec: Suseconds((timeoutMs mod 1000) * 1000))
-    result = select(cint(p.outputHandle) + 1, addr fds, nil, nil, addr tv) == 1
 
-  proc readAvailable(p: Process; buf: var string): int =
-    result = posix.read(p.outputHandle, addr buf[0], buf.len)
-    if result < 0: result = 0
 
 var forcedEnv {.threadvar.}: StringTableRef
   ## Built once, on the thread that spawns -- a `threadvar` because that is

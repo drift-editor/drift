@@ -638,8 +638,6 @@ proc sendButtonBounds(field: Rect): Rect =
        field.y + field.h - SendButtonSize - SendButtonInset,
        SendButtonSize, SendButtonSize)
 
-proc composerTextWidth(field: Rect): int =
-  max(0, field.w - InputPaddingX * 2 - InputRightGutter)
 
 proc visibleInputLines(panel: AIPanel): int =
   let lineH = max(1, panel.lastLineHeight)
@@ -884,18 +882,6 @@ proc copyMessageAt*(panel: AIPanel, index: int): bool =
     return true
   return false
 
-proc bubbleTextColorFor(bg: Color): Color =
-  ## Choose white or near-black text depending on background luminance.
-  ## Note: user bubbles now use the primary text color directly, so this helper
-  ## is only relevant for the legacy accent background path if it is re-enabled.
-  let r = bg.r.float
-  let g = bg.g.float
-  let b = bg.b.float
-  let luminance = 0.299 * r + 0.587 * g + 0.114 * b
-  if luminance > 140:
-    color(0, 0, 0, 255)
-  else:
-    color(255, 255, 255, 255)
 
 proc wrapTextToWidth(text: string, font: Font, maxW: int): seq[string] =
   if maxW <= 0:

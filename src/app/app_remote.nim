@@ -1,6 +1,6 @@
 ## Remote access wiring for App (status bar icon, dialog, WS bridge).
 
-import std/[base64, strutils]
+import std/[base64]
 import ../remote_shared/ui_tokens
 
 proc hexForTokenKey(key: string): string =

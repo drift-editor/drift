@@ -266,7 +266,6 @@ proc decodeFileBytes*(raw: string; encoding = "auto"): DecodedFile =
   result.encoding = normalizeEncodingName(encoding)
   let requested = result.encoding
   var text = ""
-  var actual = requested
 
   if requested == "auto":
     if raw.len >= 3 and ord(raw[0]) == 0xEF and ord(raw[1]) == 0xBB and

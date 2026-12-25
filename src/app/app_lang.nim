@@ -114,11 +114,6 @@ proc findMatchingBracketPair*(text: string; startOff: int):
           return
     i += direction
 
-proc findMatchingBracket(text: string; startOff: int): int =
-  let pair = findMatchingBracketPair(text, startOff)
-  if pair.at >= 0: pair.match else: -1
-
-
 
 proc updateBracketMatchMarkers(app: App) =
   ## Highlight the bracket under the cursor and its matching pair.

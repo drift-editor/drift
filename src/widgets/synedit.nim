@@ -444,8 +444,6 @@ proc len*(s: SynEdit): int {.inline.} = s.front.len + s.back.len
 # UTF-8 helpers
 # ---------------------------------------------------------------------------
 
-template ones(n: untyped): untyped = ((1 shl n) - 1)
-
 proc leadLen(ch: char): int =
   ## How many bytes a rune that starts with `ch` announces.
   if ord(ch) <=% 127: 1
@@ -2092,15 +2090,6 @@ proc getLineOffset(s: SynEdit; lines: Natural): int =
         inc result
         break
     inc result
-
-proc updateLineCache(s: var SynEdit; offset: int; line: Natural) =
-  var idx = 0
-  for ce in mitems(s.offsetToLineCache):
-    if ce.version != s.cacheId or idx == high(s.offsetToLineCache) or
-       ce.offset >= offset:
-      ce = (version: s.cacheId, offset: offset, line: line.int)
-      break
-    inc idx
 
 proc setFirstLine(s: var SynEdit; line: int) =
   ## Put the top of the view on `line` and work out where that line begins.
