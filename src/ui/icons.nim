@@ -47,6 +47,7 @@ type
     iiSplitHorizontal
     iiSplitVertical
     iiTerminal
+    iiListTree
 
 type
   IconBitmap = ref object
@@ -101,6 +102,7 @@ proc iconFileName(id: IconId): string =
   of iiSplitHorizontal: "split-horizontal.svg"
   of iiSplitVertical: "split-vertical.svg"
   of iiTerminal: "terminal.svg"
+  of iiListTree: "list-tree.svg"
   of iiNone: ""
 
 proc loadIcons*() =

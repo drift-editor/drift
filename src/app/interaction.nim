@@ -15,6 +15,7 @@ type
     afGit
     afSearch
     afDebug
+    afOutline
     afDebugPanel
     afAiPanel
     afTerminal

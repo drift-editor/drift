@@ -73,6 +73,7 @@ template initCommands*(app: untyped): untyped =
       app.showSearchPanel = true
       app.showGitPanel = false
       app.showDebugPanel = false
+      app.showOutlinePanel = false
       app.sidebarVisible = true
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
       app.searchPanel.show(ed, focusReplace = true)
@@ -105,7 +106,21 @@ template initCommands*(app: untyped): untyped =
     app.commands.register("view.toggleGit") do ():
       app.showGitPanel = not app.showGitPanel
       if app.showGitPanel:
+        app.showOutlinePanel = false
+        app.showSearchPanel = false
+        app.showDebugPanel = false
+        app.sidebarVisible = true
         app.refreshGitPanelNow()
+
+    app.commands.register("view.toggleOutline") do ():
+      app.showOutlinePanel = not app.showOutlinePanel
+      if app.showOutlinePanel:
+        app.sidebarVisible = true
+        app.showGitPanel = false
+        app.showSearchPanel = false
+        app.showDebugPanel = false
+        app.focus = afOutline
+        app.outlinePanel.lastRequestTick = 0
 
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyR, "git.reviewChanges")
     app.commands.register("git.reviewChanges") do (): app.reviewChanges()

@@ -287,3 +287,53 @@ proc handleDiagnostics(app: App; msg: JsonNode) =
       applyMarkers(app.buffers[targetIdx].ed, app.bufferMarkers[targetIdx])
       applyLineDecorations(app, targetIdx)
 
+
+
+proc requestOutlineSymbolsNow(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    app.outlinePanel.setSymbols("", @[])
+    app.outlinePanel.message = "No file open"
+    app.outlinePanel.lastRequestTick = getTicks()
+    return
+  let b = app.buffers[app.currentBuffer]
+  let path = b.path
+  let lang = languageIdFor(path)
+  if path.len == 0 or b.isImage or b.diffPath.len > 0 or
+     app.lspServerForLanguage(lang).len == 0:
+    app.outlinePanel.setSymbols(path, @[])
+    app.outlinePanel.message = "Outline is not available for this file"
+    app.outlinePanel.lastRequestTick = getTicks()
+    return
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire) or
+     lang != app.lspLanguage:
+    app.outlinePanel.setSymbols(path, @[])
+    app.outlinePanel.message = "LSP is not ready for this file"
+    app.outlinePanel.lastRequestTick = getTicks()
+    return
+  app.lspThread.requestDocumentSymbols(path, forOutline = true)
+  app.outlinePanel.lastRequestTick = getTicks()
+  app.outlinePanel.lastTextVersion = b.ed.textVersion()
+
+proc pollOutlineSymbols(app: App) =
+  if app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
+    if app.outlinePanel.path.len > 0 or app.outlinePanel.symbols.len > 0:
+      app.outlinePanel.setSymbols("", @[])
+      app.outlinePanel.message = "No file open"
+    return
+  let b = app.buffers[app.currentBuffer]
+  let path = b.path
+  let now = getTicks()
+  if path != app.outlinePanel.path or app.outlinePanel.lastRequestTick == 0:
+    app.requestOutlineSymbolsNow()
+    return
+  if path.len == 0:
+    return
+  let lang = languageIdFor(path)
+  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire) or
+     lang != app.lspLanguage:
+    if now - app.outlinePanel.lastRequestTick > 1500:
+      app.requestOutlineSymbolsNow()
+    return
+  if b.ed.textVersion() != app.outlinePanel.lastTextVersion and
+     now - app.outlinePanel.lastRequestTick > 600:
+    app.requestOutlineSymbolsNow()

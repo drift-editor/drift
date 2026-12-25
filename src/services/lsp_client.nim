@@ -51,6 +51,7 @@ type
     kind*: int
     uri*: string
     range*: LSPRange
+    depth*: int
 
 proc cancelHover*(client: LSPClient) =
   if client.lastHoverRequestId > 0:
@@ -699,6 +700,33 @@ proc parseSymbolRange(item: JsonNode): LSPRange =
       character: rangeNode["end"]["character"].getInt()
     )
 
+type SymGroup = tuple[line, ch: int, syms: seq[LSPSymbol]]
+
+proc parseDocumentSymbols(items: JsonNode; uri: string; depth: int): seq[LSPSymbol] =
+  result = @[]
+  if items.kind != JArray:
+    return
+  var groups: seq[SymGroup] = @[]
+  for item in items:
+    if item.hasKey("name"):
+      let range = parseSymbolRange(item)
+      var syms = @[LSPSymbol(
+        name: item["name"].getStr(),
+        kind: if item.hasKey("kind"): item["kind"].getInt() else: 0,
+        uri: uri,
+        range: range,
+        depth: depth
+      )]
+      if item.hasKey("children"):
+        syms.add(parseDocumentSymbols(item["children"], uri, depth + 1))
+      groups.add((range.start.line, range.start.character, syms))
+  groups.sort(proc(a, b: SymGroup): int =
+    result = cmp(a.line, b.line)
+    if result == 0: result = cmp(a.ch, b.ch)
+  )
+  for g in groups:
+    result.add(g.syms)
+
 proc documentSymbolAsync*(client: LSPClient; path: string): Future[seq[LSPSymbol]] {.async.} =
   ## Request `textDocument/documentSymbol` for the given file path.
   result = @[]
@@ -709,14 +737,7 @@ proc documentSymbolAsync*(client: LSPClient; path: string): Future[seq[LSPSymbol
   try:
     let resp = await client.sendRequest("textDocument/documentSymbol", params)
     if resp.hasKey("result") and resp["result"].kind == JArray:
-      for item in resp["result"]:
-        if item.hasKey("name"):
-          result.add(LSPSymbol(
-            name: item["name"].getStr(),
-            kind: if item.hasKey("kind"): item["kind"].getInt() else: 0,
-            uri: uri,
-            range: parseSymbolRange(item)
-          ))
+      result = parseDocumentSymbols(resp["result"], uri, 0)
   except CatchableError as e:
     stderr.writeLine("[lsp-client] documentSymbolAsync exception: " & e.msg)
 

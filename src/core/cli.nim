@@ -8,7 +8,7 @@ type
     positional*: string
     folder*: string
     showAiPanel*: bool
-    sidebarPanel*: string    ## "", explorer, search, git, debug, none
+    sidebarPanel*: string    ## "", explorer, search, git, debug, outline, none
     bottomPanel*: string     ## "", problems, terminal, debug, none
     line*: int               ## 1-based, 0 when unset
     col*: int                ## 1-based, 0 when unset
@@ -30,9 +30,10 @@ proc normalizeSidebar(value: string; errors: var seq[string]): string =
   of "search", "find": "search"
   of "git": "git"
   of "debug": "debug"
+  of "outline": "outline"
   of "none", "hidden", "off": "none"
   else:
-    errors.add("Invalid sidebar panel: " & value & " (expected explorer|search|git|debug|none)")
+    errors.add("Invalid sidebar panel: " & value & " (expected explorer|search|git|debug|outline|none)")
     ""
 
 proc normalizeBottom(value: string; errors: var seq[string]): string =

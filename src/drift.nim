@@ -16,7 +16,7 @@ proc printUsage() =
   echo "  -t, --title <title>      Window title"
   echo "  --folder, --root <dir>   Workspace folder to show in the sidebar"
   echo "  --ai, --ai-panel         Open the AI chat panel at startup"
-  echo "  --sidebar <panel>        Sidebar: explorer, search, git, debug, none"
+  echo "  --sidebar <panel>        Sidebar: explorer, search, git, debug, outline, none"
   echo "  --bottom-panel <panel>   Bottom panel: problems, terminal, debug, none"
   echo "  --line <n>               Jump to 1-based line after opening a file"
   echo "  --col <n>                Jump to 1-based column (with --line)"

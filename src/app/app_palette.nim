@@ -73,9 +73,20 @@ template registerPaletteCommands*(app: untyped): untyped =
       app.showGitPanel = not app.showGitPanel
       app.showSearchPanel = false
       app.showDebugPanel = false
+      app.showOutlinePanel = false
       if app.showGitPanel:
         app.sidebarVisible = true
         app.refreshGitPanelNow())
+  app.commandPalette.registerCommand("view.toggleOutline", "Toggle Outline", "Show or hide the Outline panel in the sidebar", ccView, "",
+    proc() =
+      app.showOutlinePanel = not app.showOutlinePanel
+      if app.showOutlinePanel:
+        app.sidebarVisible = true
+        app.showGitPanel = false
+        app.showSearchPanel = false
+        app.showDebugPanel = false
+        app.focus = afOutline
+        app.outlinePanel.lastRequestTick = 0)
   app.commandPalette.registerCommand("editor.splitRight", "Split Editor Right", "Open a synchronized view of the active buffer in a pane to the right", ccView, "Ctrl+F2",
     proc() = app.splitActiveEditor(soHorizontal))
   app.commandPalette.registerCommand("editor.splitDown", "Split Editor Down", "Open a synchronized view of the active buffer in a pane below", ccView, "Ctrl+Shift+F2",
@@ -103,6 +114,7 @@ template registerPaletteCommands*(app: untyped): untyped =
       app.showSearchPanel = true
       app.showGitPanel = false
       app.showDebugPanel = false
+      app.showOutlinePanel = false
       app.sidebarVisible = true
       let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
       app.searchPanel.show(ed, focusReplace = true)

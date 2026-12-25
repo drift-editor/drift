@@ -10,7 +10,7 @@ const
   TerminalMinHeight* = 100
   TerminalMaxHeight* = 600
   RightPanelWidth* = 280
-  TitleBarButtonCount* = 4
+  TitleBarButtonCount* = 5
   EditorActionButtonCount* = 2
   TitleBarButtonWidth* = 40
 

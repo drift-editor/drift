@@ -307,7 +307,7 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
               app.openMarkdownPreviewFor(capturedIdx, true))
           app.contextMenu.showAt(e.x, e.y, app.width, app.height)
           return true
-    let inExplorer = app.sidebarVisible and not app.showSearchPanel and not app.showGitPanel and not app.showDebugPanel and
+    let inExplorer = app.sidebarVisible and not app.showSearchPanel and not app.showGitPanel and not app.showDebugPanel and not app.showOutlinePanel and
                      e.x < editorBounds.x and e.y >= TopBarHeight and e.y < app.height - StatusHeight - termH
     if inExplorer:
       let node = app.fileExplorer.nodeAt(e.x, e.y, sidebarBounds)
@@ -698,8 +698,11 @@ proc handleKeyDown(app: App; e: Event; layout: AppLayout;
         return true
   of afFiles:
     if app.sidebarVisible and not app.showGitPanel and
-       not app.showSearchPanel and not app.showDebugPanel and
+       not app.showSearchPanel and not app.showDebugPanel and not app.showOutlinePanel and
        app.fileExplorer.handleInput(e, sidebarBounds):
+      return true
+  of afOutline:
+    if app.sidebarVisible and app.showOutlinePanel and app.outlinePanel.handleKey(e):
       return true
   of afGit:
     if app.sidebarVisible and app.showGitPanel and app.gitPanel.handleInput(e):

@@ -261,7 +261,7 @@ proc lspThreadProc(t: LSPThread) {.thread.} =
           let symbols = documentSymbolsFuture.read()
           let reqMeta = if documentSymbolsRequestMeta.isSome: documentSymbolsRequestMeta.get() else: LSPMessage(kind: lmkDocumentSymbols)
           stderr.writeLine("[lsp-thread] document symbols response ready: symbols=" & $symbols.len)
-          t.sendResponse(LSPMessage(kind: lmkDocumentSymbols, str1: reqMeta.str1, symbols: symbols))
+          t.sendResponse(LSPMessage(kind: lmkDocumentSymbols, str1: reqMeta.str1, int1: reqMeta.int1, symbols: symbols))
           documentSymbolsFuture = nil
           documentSymbolsRequestMeta = none(LSPMessage)
 
@@ -301,11 +301,11 @@ proc newLSPThread*(serverName: string = "minlsp"; language: string = "nim"; init
   result = LSPThread()
   result.reqChan = newSPSChannel[LSPMessage](256)
   result.respChan = newSPSChannel[LSPMessage](512)
-  createThread(result.thread, lspThreadProc, result)
   let opts = if initOptions != nil: initOptions else: newJObject()
   let initMsg = LSPMessage(kind: lmkReady, str1: serverName, str2: language, jsonData: opts)
   if not channel_spsc.trySend(result.reqChan, initMsg):
     stderr.writeLine("[lsp-thread] FATAL: failed to send initial server name to LSP thread")
+  createThread(result.thread, lspThreadProc, result)
 
 proc getResponse*(t: LSPThread): Option[LSPMessage] =
   var msg: LSPMessage
@@ -340,9 +340,9 @@ proc requestReferences*(t: LSPThread; path: string; line, col: int) =
   stderr.writeLine("[lsp-thread] requestReferences queued: " & path & " line=" & $line & " col=" & $col)
   t.queueRequest(LSPMessage(kind: lmkReferences, str1: path, int1: line, int2: col))
 
-proc requestDocumentSymbols*(t: LSPThread; path: string) =
+proc requestDocumentSymbols*(t: LSPThread; path: string; forOutline: bool = false) =
   stderr.writeLine("[lsp-thread] requestDocumentSymbols queued: " & path)
-  t.queueRequest(LSPMessage(kind: lmkDocumentSymbols, str1: path))
+  t.queueRequest(LSPMessage(kind: lmkDocumentSymbols, str1: path, int1: (if forOutline: 1 else: 0)))
 
 proc requestWorkspaceSymbols*(t: LSPThread; query: string) =
   stderr.writeLine("[lsp-thread] requestWorkspaceSymbols queued: query=" & query)

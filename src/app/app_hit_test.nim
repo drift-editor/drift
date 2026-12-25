@@ -132,6 +132,12 @@ proc classifyNodeHit(app: App; layout: AppLayout; editorLayout: EditorLayout;
                      nodeId: id, bounds: node.bounds,
                      cursor: if interactive: curHand else: curDefault,
                      interactive: interactive)
+  if id == "outlinePanel":
+    let interactive = app.outlinePanel.hoverRefresh or app.outlinePanel.hoverRow >= 0
+    return HitTarget(kind: if interactive: hkControl else: hkPanelBackground,
+                     nodeId: id, bounds: node.bounds,
+                     cursor: if interactive: curHand else: curDefault,
+                     interactive: interactive)
   if id == "fileExplorer":
     let interactive = app.fileExplorer.hoveredNode != nil
     return HitTarget(kind: if interactive: hkControl else: hkPanelBackground,

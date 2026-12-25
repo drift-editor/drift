@@ -5,7 +5,7 @@ import uirelays
 import chronos
 import ../widgets/[synedit, terminal]
 import ../widgets/theme as synTheme
-import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, model_select_dialog, completion]
+import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, outline_panel, model_select_dialog, completion]
 import explorer_context
 import ../services/[lsp_thread, lsp_client, ai_thread, ai_model_detector, builtin_ai]
 import ../services/dap_thread
@@ -78,6 +78,7 @@ type
     showGitPanel: bool
     showSearchPanel: bool
     showDebugPanel: bool
+    showOutlinePanel: bool
     showTerminal: bool
     terminalHeight: int
     sidebarWidth: int
@@ -86,6 +87,7 @@ type
     diagPanel: DiagnosticsPanel
     debugPanel: DebugPanel
     debugSidebar: DebugSidebar
+    outlinePanel: OutlinePanel
     bottomPanelTab: string  ## "terminal" or "problems" or "debug"
 
     # Widgets
@@ -271,10 +273,11 @@ proc renderTitleBarButtons(app: App) =
     let bx = i * TitleBarButtonWidth
     let bounds = rect(bx, 0, TitleBarButtonWidth, TopBarHeight)
     let active = case i
-      of 0: app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel
+      of 0: app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel and not app.showOutlinePanel
       of 1: app.sidebarVisible and app.showSearchPanel
       of 2: app.sidebarVisible and app.showGitPanel
       of 3: app.sidebarVisible and app.showDebugPanel
+      of 4: app.sidebarVisible and app.showOutlinePanel
       else: false
     let hovered = app.mouseY < TopBarHeight and app.mouseX >= bx and app.mouseX < bx + TitleBarButtonWidth
     if active:
@@ -287,6 +290,7 @@ proc renderTitleBarButtons(app: App) =
       of 1: iiSearch
       of 2: iiGitBranch
       of 3: iiBug
+      of 4: iiListTree
       else: iiNone
     drawIcon(iconId, bx + (TitleBarButtonWidth - 16) div 2, (TopBarHeight - 16) div 2)
 
@@ -345,6 +349,7 @@ proc showWorkspaceSearch*(app: App) =
   app.showSearchPanel = true
   app.showGitPanel = false
   app.showDebugPanel = false
+  app.showOutlinePanel = false
   app.sidebarVisible = true
   app.searchPanel.mode = smWorkspace
   let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
@@ -354,7 +359,7 @@ proc showWorkspaceSearch*(app: App) =
   app.searchPanel.show(ed)
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
-  var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
+  var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, showOutlinePanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
   app.refreshAiIdentity()
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
@@ -618,6 +623,14 @@ proc init*(app: App) =
     if idx >= 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
       app.buffers[app.currentBuffer].ed.gotoLine(line, col)
 
+  # Outline sidebar
+  app.outlinePanel = newOutlinePanel()
+  app.outlinePanel.onJump = proc(line, col: int) =
+    if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+      app.buffers[app.currentBuffer].ed.gotoLine(line + 1, col)
+  app.outlinePanel.onRefresh = proc() =
+    app.requestOutlineSymbolsNow()
+
   # LSP
   app.lspLanguage = "nim"
   app.lspServer = app.lspServerForLanguage("nim")
@@ -751,21 +764,32 @@ proc configureStartupView*(app: App; showAi: bool;
       app.showSearchPanel = false
       app.showGitPanel = false
       app.showDebugPanel = false
+      app.showOutlinePanel = false
     of "search":
       app.sidebarVisible = true
       app.showSearchPanel = true
       app.showGitPanel = false
       app.showDebugPanel = false
+      app.showOutlinePanel = false
     of "git":
       app.sidebarVisible = true
       app.showSearchPanel = false
       app.showGitPanel = true
       app.showDebugPanel = false
+      app.showOutlinePanel = false
     of "debug":
       app.sidebarVisible = true
       app.showSearchPanel = false
       app.showGitPanel = false
       app.showDebugPanel = true
+      app.showOutlinePanel = false
+    of "outline":
+      app.sidebarVisible = true
+      app.showSearchPanel = false
+      app.showGitPanel = false
+      app.showDebugPanel = false
+      app.showOutlinePanel = true
+      app.outlinePanel.lastRequestTick = 0
     else:
       discard
   if bottomPanel.len > 0:
@@ -980,6 +1004,9 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     # Debounced Git panel refresh after watcher/save/focus invalidation
     discard app.maybeRefreshGitPanel()
 
+    if app.sidebarVisible and app.showOutlinePanel:
+      app.pollOutlineSymbols()
+
     # Sidebar
     if app.sidebarVisible:
       if app.showSearchPanel:
@@ -994,6 +1021,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         for bp in app.breakpoints:
           app.debugSidebar.breakpoints.add(Breakpoint(path: bp.path, line: bp.line, enabled: bp.enabled))
         app.debugSidebar.render(sidebarBounds, app.uiFont)
+      elif app.showOutlinePanel:
+        app.outlinePanel.render(sidebarBounds, app.uiFont)
       else:
         app.fileExplorer.render(sidebarBounds, app.uiFont)
 
@@ -1138,7 +1167,11 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
             discard app.notificationManager.info("No references found")
         of lmkDocumentSymbols:
           stderr.writeLine("[app] lmkDocumentSymbols received: symbols=" & $resp.symbols.len)
-          if resp.symbols.len > 0:
+          if resp.int1 == 1:
+            app.outlinePanel.setSymbols(resp.str1, resp.symbols)
+            if resp.symbols.len == 0:
+              app.outlinePanel.message = "No symbols found"
+          elif resp.symbols.len > 0:
             app.showSymbolPicker(resp.str1, resp.symbols)
           else:
             discard app.notificationManager.info("No symbols found")

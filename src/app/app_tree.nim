@@ -176,6 +176,21 @@ template buildEditorRoot*(app, layout): Node =
       debugNode.onMouseWheel = proc(n: Node, e: Event): bool =
         return app.debugSidebar.handleMouse(e, n.bounds)
       root.addChild(debugNode)
+    elif app.showOutlinePanel:
+      let outlineNode = newNode("outlinePanel")
+      outlineNode.bounds = layout.sidebar
+      outlineNode.role = nrPanel
+      outlineNode.hitKind = hkPanelBackground
+      outlineNode.zIndex = 2
+      outlineNode.onMouseDown = proc(n: Node, e: Event): bool =
+        app.focus = afOutline
+        return app.outlinePanel.handleMouse(e, n.bounds)
+      outlineNode.onMouseMove = proc(n: Node, e: Event): bool =
+        discard app.outlinePanel.handleMouse(e, n.bounds)
+        true
+      outlineNode.onMouseWheel = proc(n: Node, e: Event): bool =
+        return app.outlinePanel.handleMouse(e, n.bounds)
+      root.addChild(outlineNode)
     else:
       let explorerNode = newNode("fileExplorer")
       explorerNode.bounds = layout.sidebar
@@ -390,17 +405,19 @@ template buildEditorRoot*(app, layout): Node =
       let btnIdx = e.x div TitleBarButtonWidth
       case btnIdx:
         of 0:
-          if app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel:
+          if app.sidebarVisible and not app.showGitPanel and not app.showSearchPanel and not app.showDebugPanel and not app.showOutlinePanel:
             app.sidebarVisible = false
           else:
             app.sidebarVisible = true
             app.showGitPanel = false
             app.showSearchPanel = false
             app.showDebugPanel = false
+            app.showOutlinePanel = false
         of 1:
           app.showSearchPanel = not app.showSearchPanel
           app.showGitPanel = false
           app.showDebugPanel = false
+          app.showOutlinePanel = false
           if app.showSearchPanel:
             app.sidebarVisible = true
             let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
@@ -417,6 +434,7 @@ template buildEditorRoot*(app, layout): Node =
             app.showGitPanel = true
             app.showSearchPanel = false
             app.showDebugPanel = false
+            app.showOutlinePanel = false
             app.refreshGitPanelNow()
         of 3:
           if app.sidebarVisible and app.showDebugPanel:
@@ -426,6 +444,18 @@ template buildEditorRoot*(app, layout): Node =
             app.showDebugPanel = true
             app.showGitPanel = false
             app.showSearchPanel = false
+            app.showOutlinePanel = false
+        of 4:
+          if app.sidebarVisible and app.showOutlinePanel:
+            app.sidebarVisible = false
+          else:
+            app.sidebarVisible = true
+            app.showOutlinePanel = true
+            app.showGitPanel = false
+            app.showSearchPanel = false
+            app.showDebugPanel = false
+            app.focus = afOutline
+            app.outlinePanel.lastRequestTick = 0
         else: discard
       return true
     false
