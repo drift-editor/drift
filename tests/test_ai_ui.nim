@@ -369,6 +369,22 @@ block:
   discard p.handleMouse(Event(kind: MouseWheelEvent, y: 1, x: 0), Bounds)
   check(p.inputScrollTop == 0, "wheel scrolls composer back up")
 
+# --- wheel scrolls message list in the global direction --------------------
+block:
+  let p = newAIPanel("Ask AI...")
+  for i in 0 ..< 20:
+    p.messages.add(ChatMessage(role: "assistant", content: "message " & $i))
+  const Bounds = rect(0, 0, 300, 400)
+  p.scrollOffset = 200
+  p.render(font, Bounds)
+  let before = p.scrollOffset
+  check(before > 0, "message list has a non-zero scroll baseline")
+  discard p.handleMouse(Event(kind: MouseWheelEvent, y: -1, x: 50), Bounds)
+  check(p.scrollOffset > before, "negative wheel delta scrolls down like other panels")
+  let scrolledDown = p.scrollOffset
+  discard p.handleMouse(Event(kind: MouseWheelEvent, y: 1, x: 50), Bounds)
+  check(p.scrollOffset < scrolledDown, "positive wheel delta scrolls up like other panels")
+
 # --- selection rendering with CJK text stays on layout byte offsets ---------
 block:
   let p = newAIPanel("Ask AI...")

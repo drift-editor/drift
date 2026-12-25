@@ -1609,7 +1609,7 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
     if base >= int64(high(int)) - 1_000_000:
       base = int64(high(int)) - 1_000_000
     let wheelDelta = clamp(int64(e.y), -1_000_000, 1_000_000)
-    let newOffset = base + wheelDelta * 20
+    let newOffset = base - wheelDelta * 20
     panel.scrollOffset = int(clamp(newOffset, 0, int64(high(int))))
     # userScrolledUp is determined at render time after clamping to content height
     if panel.scrollOffset != oldOffset:
