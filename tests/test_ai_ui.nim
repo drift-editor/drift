@@ -173,6 +173,13 @@ block:
   check(posFromPoint(wrapped, font, 999, -100, 16, 0) == 11,
         "point above the field clamps to first line end")
 
+  let trailing = layoutText("hello  ", font, 100)
+  check(trailing.lines.len == 1 and trailing.lines[0].text == "hello  " and
+        trailing.lines[0].endByte == 7, "trailing spaces stay on the last line")
+  let trailingCaret = caretVisualPos(trailing, 7, font)
+  check(trailingCaret.line == 0 and trailingCaret.x == 56,
+        "caret advances past trailing spaces")
+
   # Word bounds for double-click selection.
   let (ws, we) = wordBoundsAt("hello world", 8)
   check(ws == 6 and we == 11, "word bounds under caret")

@@ -356,14 +356,8 @@ proc layoutParagraph(text: string; paraStart, paraEnd: int; font: Font; maxW: in
       lineEnd = wordEnd
 
   if lineEnd > lineStart:
-    var trimEnd = lineEnd
-    while trimEnd > lineStart and text[trimEnd - 1] == ' ':
-      dec trimEnd
-    if trimEnd > lineStart:
-      lines.add(VisualLine(text: text[lineStart ..< trimEnd],
-                           startByte: lineStart, endByte: trimEnd))
-    else:
-      lines.add(VisualLine(text: "", startByte: lineStart, endByte: lineStart))
+    lines.add(VisualLine(text: text[lineStart ..< lineEnd],
+                         startByte: lineStart, endByte: lineEnd))
   else:
     lines.add(VisualLine(text: "", startByte: lineStart, endByte: lineStart))
 
