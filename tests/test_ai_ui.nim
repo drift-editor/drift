@@ -3,6 +3,7 @@ import std/[strutils, sequtils]
 import uirelays/[screen, coords]
 import uirelays/input
 import ../src/ui/[ai_panel, model_select_dialog, theme]
+import ../src/utils/md_segments
 
 type
   FillRec = tuple[r: Rect; c: Color]
@@ -21,13 +22,14 @@ fontRelays = FontRelays(
   openFontFace: nil,
   closeFont: proc (f: Font) = discard,
   getFontMetrics: proc (f: Font): FontMetrics =
-    FontMetrics(ascent: 12, descent: 4, lineHeight: 16),
+    if f == Font(77): FontMetrics(ascent: 15, descent: 5, lineHeight: 20)
+    else: FontMetrics(ascent: 12, descent: 4, lineHeight: 16),
   measureText: proc (f: Font; text: string): TextExtent =
-    TextExtent(w: text.len * 8, h: 16),
+    TextExtent(w: text.len * (if f == Font(77): 10 else: 8), h: (if f == Font(77): 20 else: 16)),
   drawText: proc (f: Font; x, y: int; text: string;
                   fg, bg: Color): TextExtent =
     drawn.add((f, x, y, text))
-    TextExtent(w: text.len * 8, h: 16))
+    TextExtent(w: text.len * (if f == Font(77): 10 else: 8), h: (if f == Font(77): 20 else: 16)))
 
 drawRelays = DrawRelays(
   fillRect: proc (r: Rect; color: Color) = fills.add((r, color)),
@@ -681,5 +683,78 @@ block:
   dlg.showAcpModels(@[(value: "m1", label: "Model 1")], "m1")
   check(not dlg.permissionMode and dlg.detailText.len == 0 and dlg.bounds.h == 460,
         "showAcpModels resets permission mode and restores dialog height")
+
+# --- thinking codicon header and monospace code font (#72) --------------------
+block:
+  let panel = newAIPanel("Ask AI...")
+  panel.codeFont = Font(77)
+  let content = "Intro\n\n```nim\nlet alpha = 1\nlet beta = 22\n```\n\nUse `foo(x)` here."
+  panel.messages = @[ChatMessage(role: "assistant",
+    content: content, thinking: "Reasoning body",
+    segments: markdownToSegments(content))]
+  const Bounds = rect(0, 0, 360, 500)
+  drawn.setLen 0
+  fills.setLen 0
+  panel.render(font, Bounds)
+
+  var thinkingLabel, thinkingBody: TextRec
+  var foundLabel = false
+  var foundBody = false
+  var codeLines: seq[TextRec] = @[]
+  var inlineCode, plainInlineText: TextRec
+  var foundInlineCode = false
+  var foundPlainText = false
+  var hasEmoji = false
+
+  for rec in drawn:
+    if "💭" in rec.text: hasEmoji = true
+    if rec.text == "Thinking":
+      thinkingLabel = rec
+      foundLabel = true
+    if rec.text == "Reasoning body":
+      thinkingBody = rec
+      foundBody = true
+    if rec.text == "let alpha = 1" or rec.text == "let beta = 22":
+      codeLines.add(rec)
+    if rec.text == "foo(x)":
+      inlineCode = rec
+      foundInlineCode = true
+  for rec in drawn:
+    if inlineCode.f != Font(0) and rec.y == inlineCode.y and "Use" in rec.text:
+      plainInlineText = rec
+      foundPlainText = true
+
+  check(not hasEmoji, "thinking header no longer draws the 💭 emoji")
+  check(foundLabel, "thinking header label text is drawn")
+  check(foundBody and thinkingBody.x == thinkingLabel.x,
+        "thinking body aligns with thinking label")
+  check(thinkingLabel.f == font, "thinking label uses UI font")
+
+  check(codeLines.len == 2, "both code block lines drawn unwrapped")
+  for rec in codeLines:
+    check(rec.f == Font(77), "code block line drawn with codeFont")
+  check(codeLines[1].y - codeLines[0].y == 20,
+        "code block line advance uses codeFont line height")
+  var foundCodeBg20 = false
+  for frec in fills:
+    if frec.r.y == codeLines[0].y and frec.r.h == 20 and frec.r.w > 0:
+      foundCodeBg20 = true
+  check(foundCodeBg20, "code block background height matches codeFont line height")
+
+  check(foundInlineCode and inlineCode.f == Font(77),
+        "inline code drawn with codeFont")
+  check(foundPlainText and plainInlineText.f == font,
+        "surrounding prose on same line still uses UI font")
+
+  # Fallback: without codeFont set, code renders with the passed UI font.
+  let p2 = newAIPanel("Ask AI...")
+  p2.messages = @[ChatMessage(role: "assistant", content: "```\nx = 1\n```",
+    segments: markdownToSegments("```\nx = 1\n```"))]
+  drawn.setLen 0
+  p2.render(font, Bounds)
+  var sawFallbackCode = false
+  for rec in drawn:
+    if rec.text == "x = 1" and rec.f == font: sawFallbackCode = true
+  check(sawFallbackCode, "code font falls back to UI font when unset")
 
 echo "All AI UI tests passed!"

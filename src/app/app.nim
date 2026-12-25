@@ -561,6 +561,7 @@ proc init*(app: App) =
   if app.uiFont.int == 0:
     app.uiFont = app.font
     app.uiFm = app.fm
+  app.aiPanel.codeFont = app.font
 
   app.termFont = openFont(termFontPath, 14, app.termFm)
   if app.termFont.int == 0:

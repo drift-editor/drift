@@ -24,6 +24,9 @@ const
   InputScrollStep = 3      ## Visual lines moved per wheel notch.
   MessagePadding = 8
   MessageGap = 4
+  ThinkingIconSize = 16
+  ThinkingIconGap = 6
+  ThinkingTextIndent = ThinkingIconSize + ThinkingIconGap
   HeaderButtonSize = 26
   HeaderButtonGap = 4
   HeaderButtonRightPad = 8
@@ -113,6 +116,7 @@ type
     codeBg: bool
     leftBar: bool
     isRule: bool
+    lineHeight: int
 
   BubbleLayout = object
     x, y, w, h: int
@@ -120,6 +124,7 @@ type
     bgColor: Color
     accentBar: bool
     lines: seq[MdLine]
+    hasThinking: bool
     thinkingLines: seq[string]
     messageIndex: int
 
@@ -183,6 +188,7 @@ type
     planMode*: bool
     userScrolledUp*: bool
     rightClickedMessageIndex*: int
+    codeFont*: Font                  ## Monospace font for code blocks/inline code; falls back to UI font if 0.
     contextChips*: seq[ContextChip]
     dismissedContext: seq[string]
     # Geometry cached by render for hit-testing header identity and chips.
@@ -213,6 +219,7 @@ type
     cachedBoundsW: int
     cachedContentHeight: int
     cachedLineHeight: int
+    cachedCodeFont: Font
     cachedBgColor: Color
     cachedBubblesValid: bool
 
@@ -949,45 +956,49 @@ proc wrapTextToWidth(text: string, font: Font, maxW: int): seq[string] =
       lines.add("")
   result = lines
 
-proc wrapMdSegments(segments: seq[MdSegment], font: Font, maxW: int): seq[MdLine] =
+proc wrapMdSegments(segments: seq[MdSegment], font, codeFont: Font, maxW: int): seq[MdLine] =
   ## Flatten markdown segments into visual lines that fit inside maxW.
   ## Block-level elements (headings, code blocks, lists, quotes) get their own
   ## styled line(s); inline elements are accumulated and wrapped together.
+  ## Code blocks and inline code are measured with `codeFont` (when non-zero).
   if maxW <= 0:
     return @[]
 
+  let cFont = if codeFont.int != 0: codeFont else: font
+  let fm = font.getFontMetrics()
+  let codeLineH = max(fm.lineHeight, cFont.getFontMetrics().lineHeight)
+
   var lines: seq[MdLine]
-  var currentLine = MdLine()
-  var currentLineText = ""
+  var currentLine = MdLine(lineHeight: fm.lineHeight)
+  var currentLineW = 0
 
   proc flushLine() =
     if currentLine.chunks.len > 0 or currentLine.isRule:
       lines.add(currentLine)
-    currentLine = MdLine()
-    currentLineText = ""
+    currentLine = MdLine(lineHeight: fm.lineHeight)
+    currentLineW = 0
 
   proc appendInlineChunk(kind: MdSegmentKind; text, url: string) =
+    let cf = if kind == mskCode: cFont else: font
     var remaining = text
     while remaining.len > 0:
-      let candidate = currentLineText & remaining
-      let candidateW = font.measureText(candidate).w
-      if candidateW <= maxW or currentLineText.len == 0:
+      let segW = cf.measureText(remaining).w
+      if currentLineW + segW <= maxW:
         currentLine.chunks.add(MdChunk(kind: kind, text: remaining, url: url))
-        currentLineText = candidate
+        currentLineW += segW
         remaining = ""
+      elif currentLineW > 0:
+        flushLine()
       else:
-        if currentLineText.len > 0:
-          flushLine()
-        else:
-          # Single segment is too wide; hard-break it by character.
-          var cut = remaining.len
-          while cut > 1 and font.measureText(remaining[0..<cut]).w > maxW:
-            dec cut
-          if cut < 1: cut = 1
-          currentLine.chunks.add(MdChunk(kind: kind, text: remaining[0..<cut], url: url))
-          currentLineText = remaining[0..<cut]
-          flushLine()
-          remaining = remaining[cut..^1]
+        # First chunk on the line and too wide; hard-break it by character.
+        var cut = remaining.len
+        while cut > 1 and cf.measureText(remaining[0..<cut]).w > maxW:
+          dec cut
+        if cut < 1: cut = 1
+        currentLine.chunks.add(MdChunk(kind: kind, text: remaining[0..<cut], url: url))
+        currentLineW = cf.measureText(remaining[0..<cut]).w
+        flushLine()
+        remaining = remaining[cut..^1]
 
   for s in segments:
     case s.kind
@@ -995,31 +1006,31 @@ proc wrapMdSegments(segments: seq[MdSegment], font: Font, maxW: int): seq[MdLine
       flushLine()
     of mskRule:
       flushLine()
-      lines.add(MdLine(isRule: true))
+      lines.add(MdLine(isRule: true, lineHeight: fm.lineHeight))
     of mskHeading:
       flushLine()
       for line in wrapTextToWidth(s.text, font, maxW):
-        var l = MdLine(level: s.level)
+        var l = MdLine(level: s.level, lineHeight: fm.lineHeight)
         l.chunks.add(MdChunk(kind: mskHeading, text: line))
         lines.add(l)
     of mskCodeBlock:
       flushLine()
-      for line in wrapTextToWidth(s.text, font, maxW):
-        var l = MdLine(codeBg: true)
+      for line in wrapTextToWidth(s.text, cFont, maxW):
+        var l = MdLine(codeBg: true, lineHeight: codeLineH)
         l.chunks.add(MdChunk(kind: mskCodeBlock, text: line))
         lines.add(l)
     of mskBlockquote:
       flushLine()
       let indent = max(0, s.level) * 12
       for line in wrapTextToWidth(s.text, font, max(8, maxW - indent)):
-        var l = MdLine(leftBar: true, indent: indent)
+        var l = MdLine(leftBar: true, indent: indent, lineHeight: fm.lineHeight)
         l.chunks.add(MdChunk(kind: mskBlockquote, text: line))
         lines.add(l)
     of mskListItem:
       flushLine()
       let indent = max(0, s.level) * 12
       for line in wrapTextToWidth(s.text, font, max(8, maxW - indent)):
-        var l = MdLine(indent: indent)
+        var l = MdLine(indent: indent, lineHeight: fm.lineHeight)
         l.chunks.add(MdChunk(kind: mskListItem, text: line))
         lines.add(l)
     of mskText, mskStrong, mskEm, mskCode, mskLink:
@@ -1630,15 +1641,20 @@ proc handleMouse*(panel: AIPanel, e: Event, bounds: Rect): bool =
       return true
   false
 
+proc effectiveCodeFont(panel: AIPanel, fallback: Font): Font =
+  if panel.codeFont.int != 0: panel.codeFont else: fallback
+
 proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleLayout] =
   let maxW = bounds.w - MessagePadding * 4
+  let cFont = panel.effectiveCodeFont(font)
   let fm = font.getFontMetrics()
   let textC = currentTheme.getColor(tcText)
   let bgColorAssistant = currentTheme.getColor(tcBackground)
-  # Reuse cached layouts if messages, bounds, font, or theme haven't changed.
+  # Reuse cached layouts if messages, bounds, fonts, or theme haven't changed.
   if panel.cachedBubblesValid and
      panel.cachedBoundsW == bounds.w and
      panel.cachedLineHeight == fm.lineHeight and
+     panel.cachedCodeFont == cFont and
      panel.cachedBgColor == bgColorAssistant:
     return panel.cachedBubbles
   var y = MessagePadding
@@ -1648,12 +1664,13 @@ proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleL
 
     var lines: seq[MdLine]
     var totalH = 0
-    # Thinking section (assistant only): shown as muted, prefixed with a label.
+    # Thinking section (assistant only): codicon + label header, then muted body.
+    var hasThinking = false
     var thinkingLines: seq[string]
     if not isUser and msg.thinking.len > 0:
-      thinkingLines.add("💭 Thinking")
-      totalH += fm.lineHeight
-      for tl in wrapTextToWidth(msg.thinking, font, maxW):
+      hasThinking = true
+      totalH += fm.lineHeight  # header row drawn in render
+      for tl in wrapTextToWidth(msg.thinking, font, max(40, maxW - ThinkingTextIndent)):
         thinkingLines.add(tl)
         totalH += fm.lineHeight
       # A blank separator line between thinking and the response.
@@ -1664,33 +1681,33 @@ proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleL
     if msg.content.len > 0:
       if isUser:
         for wl in wrapTextToWidth(msg.content, font, maxW):
-          var line = MdLine()
+          var line = MdLine(lineHeight: fm.lineHeight)
           line.chunks.add(MdChunk(kind: mskText, text: wl))
           lines.add(line)
-          totalH += fm.lineHeight
+          totalH += line.lineHeight
       elif msg.segments.len > 0:
-        for line in wrapMdSegments(msg.segments, font, maxW):
+        for line in wrapMdSegments(msg.segments, font, cFont, maxW):
           lines.add(line)
-          totalH += fm.lineHeight
+          totalH += line.lineHeight
       else:
         for wl in wrapTextToWidth(msg.content, font, maxW):
-          var line = MdLine()
+          var line = MdLine(lineHeight: fm.lineHeight)
           line.chunks.add(MdChunk(kind: mskText, text: wl))
           lines.add(line)
-          totalH += fm.lineHeight
+          totalH += line.lineHeight
     elif isUser:
       # A user message always has content; guard against empty.
       discard
     else:
       # Assistant message with only thinking and no content yet: show a
       # placeholder so the bubble isn't zero-height while streaming.
-      if thinkingLines.len > 0 and msg.content.len == 0 and panel.isStreaming:
+      if hasThinking and msg.content.len == 0 and panel.isStreaming:
         discard  # thinking already gives height
       else:
-        var line = MdLine()
+        var line = MdLine(lineHeight: fm.lineHeight)
         line.chunks.add(MdChunk(kind: mskText, text: ""))
         lines.add(line)
-        totalH += fm.lineHeight
+        totalH += line.lineHeight
 
     let bubbleH = totalH + MessagePadding * 2
     let bubbleW = maxW + MessagePadding * 2
@@ -1705,6 +1722,7 @@ proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleL
       bgColor: bgColor,
       accentBar: isUser,
       lines: lines,
+      hasThinking: hasThinking,
       thinkingLines: thinkingLines,
       messageIndex: i
     ))
@@ -1714,6 +1732,7 @@ proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleL
   panel.cachedBubbles = result
   panel.cachedBoundsW = bounds.w
   panel.cachedLineHeight = fm.lineHeight
+  panel.cachedCodeFont = cFont
   panel.cachedBgColor = bgColorAssistant
   panel.cachedContentHeight = if result.len > 0: result[^1].y + result[^1].h + MessageGap else: MessagePadding
   panel.cachedBubblesValid = true
@@ -1889,31 +1908,40 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
 
       let isUser = panel.messages[bubble.messageIndex].role == "user"
       var lineY = drawY + MessagePadding
-      # Thinking section: rendered first, in muted color.
+      # Thinking section: codicon + label header, then muted body lines.
+      let cFont = panel.effectiveCodeFont(font)
+      if bubble.hasThinking:
+        drawIconCentered(iiHint, rect(bubble.x + MessagePadding, lineY,
+                                     ThinkingIconSize, fm.lineHeight))
+        discard font.drawText(bubble.x + MessagePadding + ThinkingTextIndent, lineY,
+                              "Thinking", textMuted, color(0, 0, 0, 0))
+        lineY += fm.lineHeight
       for line in bubble.thinkingLines:
-        discard font.drawText(bubble.x + MessagePadding, lineY, line, textMuted, color(0, 0, 0, 0))
+        discard font.drawText(bubble.x + MessagePadding + ThinkingTextIndent, lineY, line, textMuted, color(0, 0, 0, 0))
         lineY += fm.lineHeight
       for line in bubble.lines:
+        let lineH = if line.lineHeight > 0: line.lineHeight else: fm.lineHeight
         let lineX = bubble.x + MessagePadding + line.indent
         if line.isRule:
-          let ruleY = lineY + fm.lineHeight div 2
+          let ruleY = lineY + lineH div 2
           fillRect(rect(lineX, ruleY, max(0, bubble.w - MessagePadding * 2 - line.indent), 1), borderC)
-          lineY += fm.lineHeight
+          lineY += lineH
           continue
         if line.codeBg:
           let bgW = max(0, bubble.w - MessagePadding * 2 - line.indent)
-          fillRect(rect(lineX, lineY, bgW, fm.lineHeight), bgHover)
+          fillRect(rect(lineX, lineY, bgW, lineH), bgHover)
         if line.leftBar:
-          fillRect(rect(lineX, lineY, 3, fm.lineHeight), textMuted)
+          fillRect(rect(lineX, lineY, 3, lineH), textMuted)
         var chunkX = lineX + (if line.leftBar: 8 else: 0)
         for chunk in line.chunks:
           let c = chunkColor(chunk.kind, isUser, bubble.textColor, textMuted, accentC)
+          let cf = if chunk.kind in {mskCode, mskCodeBlock}: cFont else: font
+          let cw = cf.measureText(chunk.text).w
           if chunk.kind == mskCode and not line.codeBg:
-            let cw = font.measureText(chunk.text).w
-            fillRect(rect(chunkX, lineY, cw, fm.lineHeight), bgHover)
-          discard font.drawText(chunkX, lineY, chunk.text, c, color(0, 0, 0, 0))
-          chunkX += font.measureText(chunk.text).w
-        lineY += fm.lineHeight
+            fillRect(rect(chunkX, lineY, cw, lineH), bgHover)
+          discard cf.drawText(chunkX, lineY, chunk.text, c, color(0, 0, 0, 0))
+          chunkX += cw
+        lineY += lineH
 
   # Streaming indicator: animated braille spinner that cycles over time.
   if panel.isStreaming:
