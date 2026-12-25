@@ -155,9 +155,11 @@ block ws_server_and_bridge_end_to_end:
   check(srv.start(preferredPort = 0), "chronos WS server starts on auto port")
   check(srv.isRunning() and srv.port > 0, "server running with assigned port " & $srv.port)
 
-  let u = srv.url()
+  # Use loopback for local HTTP checks so hairpin-to-LAN-IP routes intercepted by
+  # transparent proxies on the host cannot hang the client.
+  let baseOrigin = "http://127.0.0.1:" & $srv.port & "/"
+  let u = baseOrigin & "?token=" & srv.token
   let qIdx = u.find('?')
-  let baseOrigin = u[0 .. qIdx - 1]  # ends with '/'
 
   # HTTP auth checks
   check(httpGetStatus(baseOrigin).code == 403, "HTTP root without token returns 403")

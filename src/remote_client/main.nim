@@ -7,6 +7,7 @@
 import dom
 import std/[json, strutils, random, base64, math]
 import ../remote_shared/ui_tokens
+import md_render
 
 type
   WsHandle = ref object of RootObj
@@ -61,7 +62,46 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .msg { max-width: 88%; padding: 8px 12px; border-radius: 10px; font-size: 14px; line-height: 1.5;
   white-space: pre-wrap; word-break: break-word; border: 1px solid var(--border); color: var(--text); }
 .msg.user { align-self: flex-end; background: var(--surface-hover); border-right: 3px solid var(--accent); }
-.msg.assistant { align-self: flex-start; background: var(--bg); }
+.msg.assistant { align-self: flex-start; background: var(--bg); white-space: normal; width: 92%; max-width: 92%; }
+.md-p { margin: 0 0 8px 0; white-space: pre-wrap; word-break: break-word; }
+.md-p:last-child { margin-bottom: 0; }
+.md-h { margin: 10px 0 6px 0; font-weight: 600; line-height: 1.35; color: var(--text); }
+h1.md-h { font-size: 19px; } h2.md-h { font-size: 17px; } h3.md-h { font-size: 15.5px; }
+h4.md-h, h5.md-h, h6.md-h { font-size: 14px; }
+.md-code-wrap { margin: 6px 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.md-code-lang { padding: 4px 10px; font-size: 11px; color: var(--text-secondary); border-bottom: 1px solid var(--border); font-family: ui-monospace, monospace; }
+.md-pre { margin: 0; padding: 10px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.45; color: var(--text); }
+.md-code { white-space: pre; font-family: inherit; }
+.md-code-inline { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: var(--surface-hover); padding: 1px 4px; border-radius: 4px; }
+.md-link { color: var(--accent); text-decoration: underline; }
+.md-hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+.md-list { margin: 4px 0 8px 0; padding-left: 20px; }
+.md-li { margin: 3px 0; }
+.md-task { color: var(--accent); margin-right: 4px; }
+.md-task-li { list-style: none; margin-left: -18px; }
+.md-quote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--accent); color: var(--text-secondary); white-space: pre-wrap; }
+.md-table-wrap { overflow-x: auto; margin: 6px 0; border: 1px solid var(--border); border-radius: 6px; }
+.md-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.md-table th, .md-table td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 6px 8px; text-align: left; word-break: break-word; }
+
+.think-card { align-self: stretch; border: 1px dashed var(--border); border-radius: 8px; background: var(--surface); font-size: 12.5px; }
+.think-card summary { padding: 6px 10px; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
+.think-body { padding: 0 10px 8px 10px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+.tool-card { align-self: stretch; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
+.tool-head { display: flex; align-items: flex-start; gap: 8px; color: var(--text); }
+.tool-title { flex: 1; min-width: 0; font-weight: 600; word-break: break-word; }
+.tool-status { font-size: 11px; flex-shrink: 0; color: var(--text-secondary); }
+.tool-out { margin: 6px 0 0 0; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow-y: auto; }
+.plan-card { align-self: stretch; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.plan-title { font-weight: 600; margin-bottom: 4px; color: var(--text); }
+.plan-row { display: flex; gap: 6px; padding: 3px 0; color: var(--text); line-height: 1.4; }
+.plan-icon { flex-shrink: 0; width: 16px; color: var(--text-secondary); }
+.perm-card { align-self: stretch; background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; }
+.perm-title { font-size: 13.5px; font-weight: 600; margin-bottom: 8px; color: var(--text); word-break: break-word; }
+.perm-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.perm-btn { padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-hover); color: var(--text); font-size: 13px; }
+.perm-btn.allow { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+.perm-state { font-size: 12px; color: var(--text-secondary); }
 .cmd-card { align-self: stretch; background: var(--bg); border: 1px solid var(--border);
   border-radius: 8px; overflow: hidden; font-size: 12px; }
 .cmd-head { padding: 6px 10px; font-weight: 600; color: var(--text); border-bottom: 1px solid var(--border);
@@ -153,7 +193,21 @@ var
   reconnectPending = false
   clientId = ""
   streamText = ""
+  curThoughtText = ""
   activeStreamBubble: Element = nil
+  lastThinkBody: Element = nil
+  lastThinkDetails: Element = nil
+  openThinkDetails: seq[Element] = @[]
+  toolIds: seq[string] = @[]
+  toolTitleEls: seq[Element] = @[]
+  toolStatusEls: seq[Element] = @[]
+  toolOutEls: seq[Element] = @[]
+  activePlanRowsEl: Element = nil
+  permCardIds: seq[int] = @[]
+  permCardBtns: seq[Element] = @[]
+  permCardState: seq[Element] = @[]
+  permChoiceKeys: seq[string] = @[]
+  permChoiceLabels: seq[string] = @[]
   streaming = false
   toastCounter = 0
   activeProjectPath = ""
@@ -391,12 +445,209 @@ proc renderSheetList() =
       row.onclick = makeModelRowClick(kind, idVal, prov)
       sheetListEl.appendChild(row)
 
+proc makePermClick(pid: int, optId: string): proc(ev: dom.Event) {.closure.}
+
+proc resetStreamGrouping() =
+  activeStreamBubble = nil
+  streamText = ""
+  lastThinkBody = nil
+  lastThinkDetails = nil
+  curThoughtText = ""
+
+proc makeThinkingCard(text: string, expanded: bool): tuple[card, body, details: Element] =
+  result.card = mk("div", "think-card", "")
+  result.details = document.createElement("details")
+  if expanded:
+    result.details.setAttribute("open", "".cstring)
+  result.details.appendChild(mk("summary", "", "思考过程"))
+  result.body = mk("div", "think-body", text)
+  result.details.appendChild(result.body)
+  result.card.appendChild(result.details)
+
+proc appendThinkingBlock(text: string, expanded: bool): Element =
+  let (card, body, details) = makeThinkingCard(text, expanded)
+  if not chatListEl.isNil:
+    append(chatListEl, card)
+  result = body
+
 proc appendBubble(role, text: string): Element =
+  if role == "thinking":
+    return appendThinkingBlock(text, false)
   let cls = if role == "user": "msg user" else: "msg assistant"
-  result = mk("div", cls, text)
+  result = mk("div", cls, "")
+  if role == "user":
+    result.textContent = text.cstring
+  else:
+    renderMarkdown(result, text)
   if not chatListEl.isNil:
     append(chatListEl, result)
   scrollChatBottom()
+
+proc appendLiveThought(delta: string) =
+  if delta.len == 0: return
+  if lastThinkBody.isNil:
+    let (card, body, details) = makeThinkingCard("", true)
+    if not chatListEl.isNil:
+      append(chatListEl, card)
+    lastThinkBody = body
+    lastThinkDetails = details
+    curThoughtText = ""
+    openThinkDetails.add(details)
+  curThoughtText.add(delta)
+  lastThinkBody.textContent = curThoughtText.cstring
+  scrollChatBottom()
+
+proc statusLabel(s: string): string =
+  case s
+  of "pending": "等待中"
+  of "in_progress": "执行中"
+  of "completed": "已完成"
+  of "failed": "失败"
+  else: s
+
+proc statusColor(s: string): string =
+  case s
+  of "in_progress", "pending": "var(--accent)"
+  of "completed": "var(--success)"
+  of "failed": "var(--error)"
+  else: "var(--text-secondary)"
+
+proc upsertToolCard(j: JsonNode) =
+  let tid = j.getOrDefault("id").getStr()
+  let key = if tid.len > 0: tid else: j.getOrDefault("title").getStr()
+  let title = j.getOrDefault("title").getStr()
+  let st = j.getOrDefault("status").getStr()
+  let outputText = j.getOrDefault("output").getStr()
+
+  resetStreamGrouping()
+
+  var idx = -1
+  for i in 0 ..< toolIds.len:
+    if toolIds[i] == key:
+      idx = i
+      break
+
+  if idx < 0:
+    let card = mk("div", "tool-card", "")
+    let head = mk("div", "tool-head", "")
+    let titleEl = mk("span", "tool-title", title)
+    let statusEl = mk("span", "tool-status", statusLabel(st))
+    statusEl.style.setProperty("color", statusColor(st).cstring)
+    head.appendChild(titleEl)
+    head.appendChild(statusEl)
+    card.appendChild(head)
+    let outEl = mk("pre", "tool-out hidden", "")
+    card.appendChild(outEl)
+    if not chatListEl.isNil:
+      append(chatListEl, card)
+    toolIds.add(key)
+    toolTitleEls.add(titleEl)
+    toolStatusEls.add(statusEl)
+    toolOutEls.add(outEl)
+    idx = toolIds.len - 1
+
+  if title.len > 0:
+    toolTitleEls[idx].textContent = title.cstring
+  if st.len > 0:
+    toolStatusEls[idx].textContent = statusLabel(st).cstring
+    toolStatusEls[idx].style.setProperty("color", statusColor(st).cstring)
+  if outputText.len > 0:
+    toolOutEls[idx].textContent = outputText.cstring
+    toolOutEls[idx].setAttribute("class", "tool-out".cstring)
+  scrollChatBottom()
+
+proc renderPlanCard(text: string) =
+  var entries: JsonNode
+  try:
+    entries = parseJson(text)
+  except CatchableError:
+    return
+  if entries.kind != JArray or entries.len == 0:
+    return
+  if activePlanRowsEl.isNil:
+    let card = mk("div", "plan-card", "")
+    card.appendChild(mk("div", "plan-title", "任务计划"))
+    activePlanRowsEl = mk("div", "", "")
+    card.appendChild(activePlanRowsEl)
+    if not chatListEl.isNil:
+      append(chatListEl, card)
+  else:
+    activePlanRowsEl.textContent = "".cstring
+  for e in entries:
+    let st = e.getOrDefault("status").getStr()
+    let icon = if st == "completed": "✓" elif st == "in_progress": "▶" else: "○"
+    let row = mk("div", "plan-row", "")
+    let iconEl = mk("span", "plan-icon", icon)
+    if st == "completed" or st == "in_progress":
+      iconEl.style.setProperty("color", "var(--accent)".cstring)
+    row.appendChild(iconEl)
+    let body = mk("span", "", e.getOrDefault("content").getStr())
+    if st == "completed":
+      body.style.setProperty("color", "var(--text-secondary)".cstring)
+    row.appendChild(body)
+    activePlanRowsEl.appendChild(row)
+  scrollChatBottom()
+
+proc appendPermissionCard(permId: int, title: string, options: JsonNode) =
+  let card = mk("div", "perm-card", "")
+  card.appendChild(mk("div", "perm-title", "权限请求：" & title))
+  let btnBox = mk("div", "perm-btns", "")
+  if options != nil and options.kind == JArray:
+    for opt in options:
+      let optId = opt.getOrDefault("optionId").getStr()
+      let optName = opt.getOrDefault("name").getStr(optId)
+      let kind = opt.getOrDefault("kind").getStr()
+      let cls = if kind.startsWith("allow"): "perm-btn allow" else: "perm-btn"
+      let btn = mk("button", cls, optName)
+      btn.setAttribute("type", "button".cstring)
+      permChoiceKeys.add($permId & ":" & optId)
+      permChoiceLabels.add(optName)
+      btn.onclick = makePermClick(permId, optId)
+      btnBox.appendChild(btn)
+  card.appendChild(btnBox)
+  let stateEl = mk("div", "perm-state hidden", "")
+  card.appendChild(stateEl)
+  if not chatListEl.isNil:
+    append(chatListEl, card)
+  permCardIds.add(permId)
+  permCardBtns.add(btnBox)
+  permCardState.add(stateEl)
+  unreadAlert = true
+  setDocTitle("[待审批] Drift".cstring)
+  if not alertPillEl.isNil:
+    alertPillEl.setAttribute("class", "alert-pill".cstring)
+  scrollChatBottom()
+
+proc finishPermissionCard(permId: int, optionId: string) =
+  var optLabel = optionId
+  let lookupKey = $permId & ":" & optionId
+  for i in 0 ..< permChoiceKeys.len:
+    if permChoiceKeys[i] == lookupKey:
+      optLabel = permChoiceLabels[i]
+      break
+  for i in 0 ..< permCardIds.len:
+    if permCardIds[i] == permId:
+      permCardBtns[i].setAttribute("class", "perm-btns hidden".cstring)
+      let note = if optLabel.len > 0: "已选择：" & optLabel else: "已取消或超时（按默认策略处理）"
+      permCardState[i].textContent = note.cstring
+      permCardState[i].setAttribute("class", "perm-state".cstring)
+  clearUnreadAlert()
+  scrollChatBottom()
+
+proc clearAllRemoteUi() =
+  chatListEl.textContent = "".cstring
+  resetStreamGrouping()
+  openThinkDetails.setLen(0)
+  toolIds.setLen(0)
+  toolTitleEls.setLen(0)
+  toolStatusEls.setLen(0)
+  toolOutEls.setLen(0)
+  activePlanRowsEl = nil
+  permCardIds.setLen(0)
+  permCardBtns.setLen(0)
+  permCardState.setLen(0)
+  permChoiceKeys.setLen(0)
+  permChoiceLabels.setLen(0)
 
 proc findCmdIdx(id: int): int =
   for i in 0 ..< cmdIds.len:
@@ -543,11 +794,10 @@ proc handleServerJson(text: string) =
       applyThemeColors(j["colors"])
     if mtype == "welcome":
       if j.hasKey("history") and j["history"].kind == JArray:
-        chatListEl.textContent = ""
-        activeStreamBubble = nil
-        streamText = ""
+        clearAllRemoteUi()
         for item in j["history"]:
           discard appendBubble(item.getOrDefault("role").getStr(), item.getOrDefault("text").getStr())
+        scrollChatBottom()
       if j.hasKey("streaming"):
         streaming = j["streaming"].getBool(false)
         updateComposerButton()
@@ -582,34 +832,61 @@ proc handleServerJson(text: string) =
   of "project.sessionStarted":
     setDrawerOpen(false)
     showToast("已新建 AI 会话: " & j.getOrDefault("name").getStr())
+  of "ai.cleared":
+    clearAllRemoteUi()
+    streaming = false
+    updateComposerButton()
+    clearUnreadAlert()
   of "ai.user":
     discard appendBubble("user", j.getOrDefault("text").getStr())
-    streamText = ""
-    activeStreamBubble = nil
+    resetStreamGrouping()
+    activePlanRowsEl = nil
     streaming = true
     updateComposerButton()
+  of "ai.thought":
+    appendLiveThought(j.getOrDefault("text").getStr())
+    if not streaming:
+      streaming = true
+      updateComposerButton()
   of "ai.chunk":
     if activeStreamBubble.isNil:
-      activeStreamBubble = appendBubble("assistant", "")
+      activeStreamBubble = mk("div", "msg assistant", "")
+      if not chatListEl.isNil:
+        append(chatListEl, activeStreamBubble)
       streamText = ""
+      lastThinkBody = nil
+      lastThinkDetails = nil
+      curThoughtText = ""
     streamText.add(j.getOrDefault("text").getStr())
-    activeStreamBubble.textContent = streamText.cstring
+    activeStreamBubble.textContent = "".cstring
+    renderMarkdown(activeStreamBubble, streamText)
     scrollChatBottom()
     if not streaming:
       streaming = true
       updateComposerButton()
+  of "ai.tool":
+    upsertToolCard(j)
+  of "ai.plan":
+    renderPlanCard(j.getOrDefault("text").getStr())
+  of "ai.permission":
+    appendPermissionCard(j.getOrDefault("permId").getInt(),
+      j.getOrDefault("title").getStr(), j.getOrDefault("options"))
+  of "ai.permissionDone":
+    finishPermissionCard(j.getOrDefault("permId").getInt(), j.getOrDefault("optionId").getStr())
   of "ai.done":
     let wasStreaming = streaming
-    activeStreamBubble = nil
-    streamText = ""
+    for d in openThinkDetails:
+      d.removeAttribute("open".cstring)
+    openThinkDetails.setLen(0)
+    resetStreamGrouping()
+    activePlanRowsEl = nil
     streaming = false
     updateComposerButton()
     if wasStreaming:
       triggerCompletionAlert()
   of "ai.error":
     discard appendBubble("assistant", "Error: " & j.getOrDefault("message").getStr())
-    activeStreamBubble = nil
-    streamText = ""
+    resetStreamGrouping()
     streaming = false
     updateComposerButton()
   of "file.suggest":
@@ -701,6 +978,10 @@ proc generateClientId(): string =
     window.localStorage.setItem("driftRemoteClientId", result.cstring)
   except CatchableError:
     discard
+
+proc makePermClick(pid: int, optId: string): proc(ev: dom.Event) {.closure.} =
+  return proc(ev: dom.Event) {.closure.} =
+    sendJson(%*{"type": "permission.reply", "permId": pid, "optionId": optId})
 
 proc makeAgentRowClick(aid: string): proc(ev: dom.Event) {.closure.} =
   result = proc(ev: dom.Event) =

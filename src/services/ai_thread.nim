@@ -35,6 +35,11 @@ type
     amkModelChanged      ## thread -> UI: current ACP model changed (text=current value)
     amkModelError        ## thread -> UI: non-fatal model switch failure (error)
     amkTurnError         ## thread -> UI: prompt turn failed, session still usable (error)
+    amkToolCall          ## thread -> UI: ACP tool call lifecycle update
+    amkPlan              ## thread -> UI: ACP plan update (text = JSON array of entries)
+    amkPermissionRequest ## thread -> UI: agent requests permission (permId, toolTitle, text=options JSON)
+    amkPermissionReply   ## UI -> thread: permission decision (permId, text=optionId or "" to cancel)
+    amkPermissionDone    ## thread -> UI: permission resolved (permId, text=chosen optionId or "")
 
   AcpModelOption* = object
     value*: string        ## modelId or config option value
@@ -57,15 +62,25 @@ type
     previewOld*: string     ## For amkEditPreview: original content
     previewNew*: string     ## For amkEditPreview: proposed new content
     previewSummary*: string ## For amkEditPreview: human-readable summary
+    toolCallId*: string     ## For amkToolCall: ACP toolCallId
+    toolTitle*: string      ## For amkToolCall / amkPermissionRequest: display title
+    toolKind*: string       ## For amkToolCall: read/edit/execute/etc.
+    toolStatus*: string     ## For amkToolCall: pending/in_progress/completed/failed
+    toolOutput*: string     ## For amkToolCall: textual content summary
+    permId*: int            ## For permission request/reply/done correlation
 
   AIThread* = ref object
     reqChan: SPSChannel[AIMessage]
     respChan: SPSChannel[AIMessage]
+    permChan: SPSChannel[AIMessage]
+    permCounter: int
     thread: Thread[AIThread]
     isReady*: Atomic[bool]
     workspaceRoot*: string
     config*: AppConfig
     shuttingDown*: Atomic[bool]
+    remoteApproval*: Atomic[bool]
+    cancelFlag*: Atomic[bool]
     history: seq[ChatTurn]   ## Multi-turn conversation memory (built-in HTTP agent)
     planMode*: bool          ## Plan mode: generate plan before executing
 
@@ -202,6 +217,96 @@ proc resolveWorkspacePath*(path, root: string): string =
   else: canonicalPathForCheck(root / path)
 
 const MaxFileWriteSize* = 10_000_000  ## 10 MB per-file write cap for ACP agents.
+
+proc permissionCancelledOutcome(): JsonNode =
+  %*{"outcome": {"outcome": "cancelled"}}
+
+proc permissionSelectedOutcome(optionId: string): JsonNode =
+  %*{"outcome": {"outcome": "selected", "optionId": optionId}}
+
+proc autoPermissionOutcome*(params: JsonNode): tuple[outcome: JsonNode, deniedExec: bool] =
+  ## Fallback policy used when interactive approval is unavailable or times out:
+  ## auto-allow non-exec requests, auto-deny exec requests using real option IDs.
+  let permType = params{"permissionType"}.getStr("")
+  let toolKind = params{"toolCall"}{"kind"}.getStr("")
+  let isExec = permType.contains("execute") or permType.contains("run") or permType.contains("shell") or
+               toolKind == "execute"
+  if not params.hasKey("options") or params["options"].kind != JArray or params["options"].len == 0:
+    return (permissionCancelledOutcome(), false)
+  if isExec:
+    for opt in params["options"]:
+      let kind = opt{"kind"}.getStr("").toLowerAscii()
+      let oid = opt{"optionId"}.getStr("")
+      if kind.startsWith("reject") or oid.toLowerAscii().contains("reject") or oid.toLowerAscii().contains("deny"):
+        return (permissionSelectedOutcome(oid), true)
+    return (permissionCancelledOutcome(), true)
+  for opt in params["options"]:
+    if opt{"kind"}.getStr("").startsWith("allow"):
+      return (permissionSelectedOutcome(opt{"optionId"}.getStr("")), false)
+  return (permissionSelectedOutcome(params["options"][0]{"optionId"}.getStr("")), false)
+
+proc buildPermissionRequestPayload*(params: JsonNode): tuple[title: string, optionsJson: string] =
+  var opts = newJArray()
+  if params.hasKey("options") and params["options"].kind == JArray:
+    for opt in params["options"]:
+      opts.add(%*{
+        "optionId": opt{"optionId"}.getStr(""),
+        "name": opt{"name"}.getStr(opt{"optionId"}.getStr("")),
+        "kind": opt{"kind"}.getStr("")
+      })
+  result.title = params{"toolCall"}{"title"}.getStr("")
+  if result.title.len == 0:
+    result.title = params{"permissionType"}.getStr("")
+  if result.title.len == 0:
+    result.title = "Tool permission"
+  result.optionsJson = $opts
+
+proc resolvePermission(t: AIThread, params: JsonNode): JsonNode =
+  ## Ask connected phones (when remote approval is enabled) and fall back to the
+  ## automatic policy on timeout/cancel. Never emits amkError, which tears down
+  ## the whole AI thread on the desktop.
+  if params.hasKey("options") and params["options"].kind == JArray and params["options"].len > 0 and
+     t.remoteApproval.load(moAcquire):
+    inc t.permCounter
+    let pid = t.permCounter
+    let meta = buildPermissionRequestPayload(params)
+    t.sendResponse(AIMessage(kind: amkPermissionRequest, permId: pid,
+      toolTitle: meta.title, text: meta.optionsJson))
+
+    const MaxWaitMs = 90000
+    var waitedMs = 0
+    var decided = false
+    var chosenOpt = ""
+    while waitedMs < MaxWaitMs and not decided:
+      if t.shuttingDown.load(moAcquire) or t.cancelFlag.load(moAcquire):
+        break
+      var reply: AIMessage
+      while channel_spsc.tryReceive(t.permChan, reply):
+        if reply.permId == pid:
+          chosenOpt = reply.text
+          decided = true
+          break
+      if decided:
+        break
+      sleep(30)
+      waitedMs += 30
+
+    if decided and chosenOpt.len > 0:
+      t.sendResponse(AIMessage(kind: amkPermissionDone, permId: pid, text: chosenOpt))
+      return permissionSelectedOutcome(chosenOpt)
+
+    t.sendResponse(AIMessage(kind: amkPermissionDone, permId: pid))
+    if t.cancelFlag.load(moAcquire) or t.shuttingDown.load(moAcquire):
+      return permissionCancelledOutcome()
+    let fb = autoPermissionOutcome(params)
+    return fb.outcome
+
+  let fb = autoPermissionOutcome(params)
+  if fb.deniedExec:
+    let permType = params{"permissionType"}.getStr("")
+    t.sendResponse(AIMessage(kind: amkThinking,
+      text: "\n[Permission] Execution denied (" & permType & ").\n"))
+  return fb.outcome
 
 proc handleAgentRequest(t: AIThread, p: Process, j: JsonNode) =
   let reqId = j["id"].getInt()
@@ -414,34 +519,11 @@ proc handleAgentRequest(t: AIThread, p: Process, j: JsonNode) =
       sendJsonRpcResponse(p, reqId, %*{"diff": diff, "repoRoot": repoRoot})
 
   of "session/request_permission":
-    let permType = params{"permissionType"}.getStr("")
-    let isExec = permType.contains("execute") or permType.contains("run") or permType.contains("shell")
-    if isExec:
-      # Deny execution permissions for safety
-      t.sendResponse(AIMessage(kind: amkError, error: "AI requested " & permType & " permission; denied for safety. Use the CLI directly if you want to allow this action."))
-      sendJsonRpcResponse(p, reqId, %*{
-        "outcome": {
-          "outcome": "selected",
-          "optionId": "deny"
-        }
-      })
-    elif params.hasKey("options") and params["options"].len > 0:
-      var selectedId = ""
-      for opt in params["options"]:
-        let kind = opt{"kind"}.getStr()
-        if kind.startsWith("allow"):
-          selectedId = opt{"optionId"}.getStr()
-          break
-      if selectedId.len == 0:
-        selectedId = params["options"][0]{"optionId"}.getStr()
-      sendJsonRpcResponse(p, reqId, %*{
-        "outcome": {
-          "outcome": "selected",
-          "optionId": selectedId
-        }
-      })
+    if params.hasKey("options") and params["options"].kind == JArray and params["options"].len > 0:
+      let outcome = t.resolvePermission(params)
+      sendJsonRpcResponse(p, reqId, outcome)
     else:
-      sendJsonRpcError(p, reqId, -32000, "No permission options provided")
+      sendJsonRpcResponse(p, reqId, permissionCancelledOutcome())
 
   else:
     stderr.writeLine("[ai-thread] unhandled agent request: " & rpcMethod)
@@ -660,6 +742,93 @@ proc acpContentText(node: JsonNode): string =
     for item in node:
       result.add acpContentText(item)
 
+proc acpToolOutputText*(node: JsonNode): string =
+  ## Extract readable text from ACP ToolCallContent[] ({type:"content", content:...},
+  ## {type:"diff", path, oldText, newText}, or plain text/string). Capped to keep
+  ## per-turn message traffic bounded.
+  if node.isNil: return ""
+  case node.kind
+  of JString:
+    result = node.getStr()
+  of JObject:
+    if node.hasKey("text") and node["text"].kind == JString:
+      result = node["text"].getStr()
+    elif node.hasKey("path"):
+      result = node{"path"}.getStr("")
+      if node.hasKey("newText"):
+        let nt = node{"newText"}.getStr("")
+        if nt.len > 0: result &= (if result.len > 0: "\n" else: "") & nt
+    elif node.hasKey("content"):
+      result = acpToolOutputText(node["content"])
+    else:
+      for key in ["message"]:
+        if node.hasKey(key) and node[key].kind == JString:
+          return node[key].getStr()
+  of JArray:
+    for item in node:
+      let s = acpToolOutputText(item)
+      if s.len > 0:
+        if result.len > 0: result.add('\n')
+        result.add(s)
+        if result.len >= 8000:
+          result = result.substr(0, 8000)
+          return
+  else:
+    discard
+
+proc parseAcpSessionUpdate*(update: JsonNode, cancelled: bool): seq[AIMessage] =
+  ## Pure translation of an ACP session/update payload into AIMessage events.
+  if update.isNil or update.kind != JObject:
+    return @[]
+  result = @[]
+  let updateType = update{"sessionUpdate"}.getStr("")
+  case updateType
+  of "agent_message_chunk":
+    if not cancelled and update.hasKey("content"):
+      let text = acpContentText(update["content"])
+      if text.len > 0:
+        result.add(AIMessage(kind: amkResponseChunk, text: text))
+  of "agent_thought_chunk":
+    if not cancelled and update.hasKey("content"):
+      let text = acpContentText(update["content"])
+      if text.len > 0:
+        result.add(AIMessage(kind: amkThinking, text: text))
+  of "tool_call", "tool_call_start":
+    let tid = update{"toolCallId"}.getStr(update{"id"}.getStr(""))
+    let title = update{"title"}.getStr(update{"name"}.getStr(""))
+    result.add(AIMessage(kind: amkToolCall, toolCallId: tid, toolTitle: title,
+      toolKind: update{"kind"}.getStr(""), toolStatus: update{"status"}.getStr("pending"),
+      toolOutput: acpToolOutputText(update{"content"})))
+  of "tool_call_update", "tool_call_progress":
+    result.add(AIMessage(kind: amkToolCall, toolCallId: update{"toolCallId"}.getStr(update{"id"}.getStr("")),
+      toolTitle: update{"title"}.getStr(""),
+      toolKind: update{"kind"}.getStr(""),
+      toolStatus: update{"status"}.getStr(""),
+      toolOutput: acpToolOutputText(update{"content"})))
+  of "plan":
+    var entries = newJArray()
+    if update.hasKey("entries") and update["entries"].kind == JArray:
+      for e in update["entries"]:
+        entries.add(%*{
+          "content": e{"content"}.getStr(""),
+          "status": e{"status"}.getStr("pending")
+        })
+    if entries.len > 0:
+      result.add(AIMessage(kind: amkPlan, text: $entries))
+  of "config_option_update":
+    if update.hasKey("configOptions"):
+      let parsed = parseAcpConfigModels(update["configOptions"])
+      if parsed.found:
+        result.add(AIMessage(kind: amkModelsChanged,
+          modelOptions: parsed.options, text: parsed.currentValue,
+          configId: parsed.configId))
+  of "current_model_update":
+    let modelId = update{"modelId"}.getStr("")
+    if modelId.len > 0:
+      result.add(AIMessage(kind: amkModelChanged, text: modelId))
+  else:
+    discard
+
 proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
                      sessionId: var string, sessionDone: var bool,
                      pendingTurnId: var int, cancelled: bool) =
@@ -682,36 +851,8 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
   elif j.hasKey("method") and not j.hasKey("id"):
     let rpcMethod = j["method"].getStr()
     if rpcMethod == "session/update":
-      let update = j["params"]["update"]
-      let updateType = update["sessionUpdate"].getStr()
-      case updateType
-      of "agent_message_chunk":
-        if not cancelled and update.hasKey("content"):
-          let text = acpContentText(update["content"])
-          if text.len > 0:
-            t.sendResponse(AIMessage(kind: amkResponseChunk, text: text))
-      of "agent_thought_chunk":
-        if not cancelled and update.hasKey("content"):
-          let text = acpContentText(update["content"])
-          if text.len > 0:
-            t.sendResponse(AIMessage(kind: amkThinking, text: text))
-      of "tool_call_start":
-        stderr.writeLine("[ai-thread] tool_call_start")
-      of "tool_call_progress":
-        discard
-      of "config_option_update":
-        if update.hasKey("configOptions"):
-          let parsed = parseAcpConfigModels(update["configOptions"])
-          if parsed.found:
-            t.sendResponse(AIMessage(kind: amkModelsChanged,
-              modelOptions: parsed.options, text: parsed.currentValue,
-              configId: parsed.configId))
-      of "current_model_update":
-        let modelId = update{"modelId"}.getStr("")
-        if modelId.len > 0:
-          t.sendResponse(AIMessage(kind: amkModelChanged, text: modelId))
-      else:
-        discard
+      for m in parseAcpSessionUpdate(j["params"]["update"], cancelled):
+        t.sendResponse(m)
 
 proc cancelAndDrainTurn(t: AIThread, p: Process,
                         readerChan: SPSChannel[string],
@@ -1817,6 +1958,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
     if channel_spsc.tryReceive(t.reqChan, reqMsg):
       case reqMsg.kind
       of amkSendMessage:
+        t.cancelFlag.store(false, moRelease)
         var steered = false
         if steeringSupported and pendingTurnId >= 0:
           # Inject into the running turn via ACP steering extension. Original
@@ -1913,11 +2055,14 @@ proc newAIThread*(config: AppConfig = defaultConfig();
   result = AIThread(
     reqChan: newSPSChannel[AIMessage](64),
     respChan: newSPSChannel[AIMessage](512),
+    permChan: newSPSChannel[AIMessage](32),
     workspaceRoot: root,
     config: config
   )
   result.isReady.store(false, moRelaxed)
   result.shuttingDown.store(false, moRelaxed)
+  result.remoteApproval.store(false, moRelaxed)
+  result.cancelFlag.store(false, moRelaxed)
   createThread(result.thread, aiThreadProc, result)
 
 proc getResponse*(t: AIThread): Option[AIMessage] =
@@ -1954,7 +2099,15 @@ proc clearSession*(t: AIThread) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkClearSession), "clearSession")
 
 proc cancel*(t: AIThread) =
+  t.cancelFlag.store(true, moRelease)
   sendOrWarn(t.reqChan, AIMessage(kind: amkCancel), "cancel")
+
+proc replyPermission*(t: AIThread, permId: int, optionId: string) =
+  sendOrWarn(t.permChan, AIMessage(kind: amkPermissionReply,
+    permId: permId, text: optionId), "replyPermission")
+
+proc setRemoteApproval*(t: AIThread, enabled: bool) =
+  t.remoteApproval.store(enabled, moRelease)
 
 proc togglePlanMode*(t: AIThread) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkTogglePlanMode), "togglePlanMode")
@@ -1974,3 +2127,4 @@ proc shutdown*(t: AIThread) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkShutdown), "shutdown")
   t.respChan.close()
   t.reqChan.close()
+  t.permChan.close()

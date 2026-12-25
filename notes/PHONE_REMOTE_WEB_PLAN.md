@@ -380,3 +380,13 @@ type RemoteInboundCmd* = object
   - "不要 JS 代码"落实为**仓库无手写 JS、界面逻辑纯 Nim**，浏览器内运行的是 `nim js` 编译产物（浏览器 WebSocket 客户端在技术上无法零 JS 执行）。
   - 生成的 `client.js` 提交到 `resources/remote/` 并内嵌二进制，保证日常 `nim c` / `nimble build` 单步完成；改手机 UI 时重跑生成脚本。
   - 文件查看首版为只读纯文本（含行号与截断保护），不在手机上做完整代码编辑器；核心交互放在 AI 对话与文件查阅。
+
+---
+
+## Agent 响应渲染与权限审批（补充实现）
+
+- **Markdown 渲染**：`src/remote_client/md_render.nim` 用纯 Nim DOM 构造（`textContent` 赋值，不用 `innerHTML`）解析代码块（等宽 + 横向滚动 + 语言标签）、标题、粗体/斜体/行内代码、HTTP(S) 链接、无序/有序/任务列表、引用、分隔线与 GFM 表格。流式 `ai.chunk` 重绘当前 assistant 气泡。
+- **思考过程**：`amkThinking` 同时转发为 `ai.thought`，手机端渲染为 `<details>` 思考卡片，回合结束 `ai.done` 后自动折叠；重连快照按 `role: "thinking"` 还原历史思考块。
+- **工具调用与计划**：`ai_thread` 解析标准 ACP `tool_call`、`tool_call_update`（并兼容旧 `tool_call_start`/`tool_call_progress`）与 `plan` 通知，映射为 `amkToolCall` / `amkPlan`。手机端按 `toolCallId` 原地更新工具卡片状态与输出，并在工具卡片后另起新的文本气泡，保持时间顺序；计划渲染为勾选状态卡片。
+- **权限审批**：`AIThread` 增加独立 `permChan`（SPS 回复队列，避免抢占 `reqChan`）与 `cancelFlag`。开启手机远程服务时 `setRemoteApproval(true)`，`session/request_permission` 通过 `amkPermissionRequest` 推送 `ai.permission` 到所有手机，手机点击选项发 `permission.reply` 回桌面，经 `replyPermission` 传回 AI 线程回复 agent 的 JSON-RPC。超时（90 秒）或取消回退到默认策略（非执行自动允许、执行用真实 reject optionId 拒绝或返回 `cancelled` outcome），不再硬编码 `"optionId": "deny"`，也不再发 `amkError` 误销毁 AI 线程。审批完成后所有手机收到 `ai.permissionDone` 隐藏按钮。
+- **会话同步**：桌面新建会话/清空聊天时广播 `ai.cleared`，已连接手机同步清空界面。

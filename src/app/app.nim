@@ -382,6 +382,8 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     if app.aiThread != nil:
       app.aiThread.newSession()
     app.aiPanel.clearChat()
+    if app.remoteServer != nil and app.remoteServer.isRunning():
+      app.remoteServer.pushRemoteOutbound($(%*{"type": "ai.cleared"}))
   app.aiPanel.onNewSession = startNewChat
   app.aiPanel.onNewChat = startNewChat
   app.aiPanel.onStop = proc() =
@@ -1020,6 +1022,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     if app.sidebarVisible and app.showOutlinePanel:
       app.pollOutlineSymbols()
 
+    if app.aiThread != nil:
+      app.aiThread.setRemoteApproval(app.remoteServer != nil and app.remoteServer.isRunning())
     app.pollRemoteBridge()
     if app.remoteDialog != nil and app.remoteDialog.isVisible:
       app.refreshRemoteDialog()
@@ -1337,6 +1341,30 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         pushAiToRemote(app, %*{"type": "ai.done"})
       of amkThinking:
         app.aiPanel.appendThinking(resp.text)
+        pushAiToRemote(app, %*{"type": "ai.thought", "text": resp.text})
+      of amkToolCall:
+        if resp.toolTitle.len > 0 or resp.toolOutput.len > 0:
+          var line = resp.toolTitle
+          if resp.toolStatus.len > 0:
+            line &= (if line.len > 0: " " else: "") & "[" & resp.toolStatus & "]"
+          app.aiPanel.appendThinking(line & "\n")
+        pushAiToRemote(app, %*{"type": "ai.tool", "id": resp.toolCallId,
+          "title": resp.toolTitle, "kind": resp.toolKind,
+          "status": resp.toolStatus, "output": resp.toolOutput})
+      of amkPlan:
+        pushAiToRemote(app, %*{"type": "ai.plan", "text": resp.text})
+      of amkPermissionRequest:
+        var permOpts = newJArray()
+        try:
+          permOpts = parseJson(resp.text)
+        except CatchableError:
+          discard
+        pushAiToRemote(app, %*{"type": "ai.permission", "permId": resp.permId,
+          "title": resp.toolTitle, "options": permOpts})
+        discard app.notificationManager.warning("AI 请求权限（可在手机端审批）: " & resp.toolTitle)
+      of amkPermissionDone:
+        pushAiToRemote(app, %*{"type": "ai.permissionDone", "permId": resp.permId,
+          "optionId": resp.text})
       of amkFileChanged:
         let path = resp.text
         stderr.writeLine("[app] AI changed file: " & path)

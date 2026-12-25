@@ -175,6 +175,8 @@ proc sendRemoteSnapshot(app: App, targetClientId: string) =
   var history = newJArray()
   for m in app.aiPanel.messages:
     if m.role == "user" or m.role == "assistant":
+      if m.thinking.len > 0:
+        history.add(%*{"role": "thinking", "text": m.thinking})
       if m.content.len > 0:
         history.add(%*{"role": m.role, "text": m.content})
   let w = %*{
@@ -282,6 +284,7 @@ proc sendRemotePrompt(app: App, displayText, modelText: string,
   try:
     if app.aiThread == nil:
       app.aiThread = newAIThread(app.config, aiWorkspaceRoot(app))
+    app.aiThread.setRemoteApproval(true)
   except CatchableError as e:
     app.aiPanel.isStreaming = false
     pushRemoteJson(app, %*{"type": "ai.error", "message": "启动 AI 失败: " & e.msg})
@@ -395,6 +398,11 @@ proc pollRemoteBridge(app: App) =
     of "ai.stop":
       if app.aiPanel.onStop != nil:
         app.aiPanel.onStop()
+    of "permission.reply":
+      if app.aiThread != nil:
+        let pid = j.getOrDefault("permId").getInt()
+        let optId = j.getOrDefault("optionId").getStr()
+        app.aiThread.replyPermission(pid, optId)
     of "projects.list":
       pushRemoteJson(app, %*{"type": "projects.list", "items": buildRemoteProjectsJson(app)},
                      msg.clientId)
