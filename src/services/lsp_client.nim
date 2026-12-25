@@ -1,7 +1,8 @@
 ## Simplified async LSP client for Drift
 ## Uses chronos + lsp_client's LspNimEndpoint directly
 
-import std/[options, os, json, tables, strutils, algorithm]
+import std/[options, os, json, tables, strutils, algorithm, sequtils]
+import std/monotimes as stdMono
 import chronos
 import chronos/asyncproc
 import lsp_client/nim_lsp_endpoint
@@ -36,6 +37,8 @@ type
     process: AsyncProcessRef
     documentVersions: Table[string, int]
     lastHoverRequestId: int
+    sendBusy: bool
+    sendWakers: seq[Future[void]]
 
   LSPClient* = ref LSPClientObj
 
@@ -53,11 +56,28 @@ type
     range*: LSPRange
     depth*: int
 
+proc sendRpc(client: LSPClient, payload: string) {.async.} =
+  ## Serialize LSP writes so concurrent coroutines never interleave frames.
+  while client.sendBusy:
+    let w = newFuture[void]("lsp_send_wait")
+    client.sendWakers.add(w)
+    await w
+  client.sendBusy = true
+  try:
+    await client.endpoint.send(payload)
+  finally:
+    client.sendBusy = false
+    for w in client.sendWakers:
+      if not w.finished:
+        w.complete()
+        break
+    client.sendWakers = client.sendWakers.filterIt(not it.finished)
+
 proc cancelHover*(client: LSPClient) =
   if client.lastHoverRequestId > 0:
     let id = client.lastHoverRequestId
-    let cancelParams = %*{ "id": id }
-    asyncSpawn client.endpoint.sendNotification("$/cancelRequest", cancelParams)
+    let cancelReq = %*{"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}
+    asyncSpawn client.sendRpc($cancelReq)
     if id in client.pending:
       let pending = client.pending[id]
       if not pending.future.finished:
@@ -170,22 +190,30 @@ proc startLSP*(language, serverName: string, initOptions: JsonNode = newJObject(
       "workspaceFolders": nil
     }
     let initReq = %*{ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": initParams }
-    await client.endpoint.send($initReq)
+    await client.sendRpc($initReq)
     stderr.writeLine("[lsp-client] initialize sent, waiting for response")
-    let readFut = client.endpoint.readMessage()
-    if not await withTimeout(readFut, 30.seconds):
-      client.state = lspError
-      client.errorMsg = "LSP initialize timed out"
-      stderr.writeLine("[lsp-client] error: initialize timed out")
-      if client.process != nil:
-        try: 
-          discard client.process.terminate()
-        except CatchableError as te:
-          stderr.writeLine("[lsp-client] error: failed to terminate process: " & te.msg)
-      return client
-    let initRespStr = readFut.read()
+    var initResp: JsonNode = nil
+    let deadlineTicks = stdMono.getMonoTime().ticks + 30_000_000_000'i64
+    while initResp == nil:
+      let nowTicks = stdMono.getMonoTime().ticks
+      let remainingMs = max(1'i64, (deadlineTicks - nowTicks) div 1_000_000).int
+      let readFut = client.endpoint.readMessage()
+      if nowTicks >= deadlineTicks or
+         not await withTimeout(readFut, remainingMs.milliseconds):
+        client.state = lspError
+        client.errorMsg = "LSP initialize timed out"
+        stderr.writeLine("[lsp-client] error: initialize timed out")
+        if client.process != nil:
+          try:
+            discard client.process.terminate()
+          except CatchableError as te:
+            stderr.writeLine("[lsp-client] error: failed to terminate process: " & te.msg)
+        return client
+      let candidate = parseJson(readFut.read())
+      if candidate.hasKey("id") and candidate["id"].kind != JNull and
+         not candidate.hasKey("method") and candidate["id"].getInt() == 0:
+        initResp = candidate
     stderr.writeLine("[lsp-client] initialize response received")
-    let initResp = parseJson(initRespStr)
     if initResp.hasKey("error"):
       client.state = lspError
       let errObj = initResp["error"]
@@ -200,7 +228,7 @@ proc startLSP*(language, serverName: string, initOptions: JsonNode = newJObject(
 
     # Send initialized notification
     let initializedNotif = %*{ "jsonrpc": "2.0", "method": "initialized", "params": {} }
-    await client.endpoint.send($initializedNotif)
+    await client.sendRpc($initializedNotif)
     client.state = lspReady
     stderr.writeLine("[lsp-client] initialized, ready")
   except CatchableError as e:
@@ -225,8 +253,27 @@ proc readLoop(client: LSPClient) {.async: (raises: [Exception]).} =
       consecutiveErrors = 0
       let msg = parseJson(msgStr)
 
-      # Response to pending request
-      if msg.hasKey("id") and msg["id"].kind != JNull:
+      # Server-to-client request (has both id and method): must reply.
+      if msg.hasKey("method") and msg.hasKey("id") and msg["id"].kind != JNull:
+        let methodName = msg["method"].getStr()
+        var resultNode = newJNull()
+        if methodName == "workspace/configuration":
+          resultNode = newJArray()
+          if msg.hasKey("params") and msg["params"].hasKey("items") and
+             msg["params"]["items"].kind == JArray:
+            for item in msg["params"]["items"]:
+              resultNode.add(newJObject())
+        elif methodName == "workspace/applyEdit":
+          resultNode = %*{ "applied": false }
+        let resp = %*{ "jsonrpc": "2.0", "id": msg["id"], "result": resultNode }
+        try:
+          await client.sendRpc($resp)
+        except CatchableError as e:
+          stderr.writeLine("[lsp-client] error: failed to reply to server request: " & e.msg)
+        continue
+
+      # Response to one of our pending requests (no method field).
+      if msg.hasKey("id") and msg["id"].kind != JNull and not msg.hasKey("method"):
         let id = msg["id"].getInt()
         if id in client.pending:
           let pending = client.pending[id]
@@ -274,9 +321,9 @@ proc stopLSP*(client: LSPClient) {.async.} =
   client.lastHoverRequestId = 0
   try:
     let shutdownReq = %*{ "jsonrpc": "2.0", "id": 9999, "method": "shutdown" }
-    await client.endpoint.send($shutdownReq)
+    await client.sendRpc($shutdownReq)
     let exitNotif = %*{ "jsonrpc": "2.0", "method": "exit" }
-    await client.endpoint.send($exitNotif)
+    await client.sendRpc($exitNotif)
   except CatchableError as e:
     stderr.writeLine("[lsp-client] error: shutdown failed: " & e.msg)
   client.state = lspShutdown
@@ -359,7 +406,7 @@ proc beginRequest(client: LSPClient; methodName: string; params: JsonNode): tupl
   result.future = newFuture[JsonNode]("lsp_request")
   client.pending[id] = PendingRequest(future: result.future, methodName: methodName)
   result.id = id
-  asyncSpawn client.endpoint.send($req)
+  asyncSpawn client.sendRpc($req)
 
 proc sendRequest(client: LSPClient; methodName: string; params: JsonNode): Future[JsonNode] {.async.} =
   let (id, fut) = beginRequest(client, methodName, params)
@@ -372,7 +419,7 @@ proc sendRequest(client: LSPClient; methodName: string; params: JsonNode): Futur
 
 proc sendNotification(client: LSPClient; methodName: string; params: JsonNode) {.async.} =
   let notif = %*{ "jsonrpc": "2.0", "method": methodName, "params": params }
-  await client.endpoint.send($notif)
+  await client.sendRpc($notif)
 
 # Document sync
 

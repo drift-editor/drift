@@ -159,6 +159,7 @@ proc restartLSP(app: App, serverName: string) =
     app.lspThread.shutdown()
     app.lspThread = nil
   app.lspStarting = false
+  app.lspReadyTick = 0
   # Clear diagnostics — both editor decorations and the panel store
   for i in 0 ..< app.lastDiagLines.len:
     app.lastDiagLines[i] = @[]
@@ -304,13 +305,16 @@ proc requestOutlineSymbolsNow(app: App) =
     app.outlinePanel.message = "Outline is not available for this file"
     app.outlinePanel.lastRequestTick = getTicks()
     return
-  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire) or
-     lang != app.lspLanguage:
+  if app.lspThread == nil or app.lspStarting or
+     not app.lspThread.isReady.load(moAcquire) or lang != app.lspLanguage:
     app.outlinePanel.setSymbols(path, @[])
     app.outlinePanel.message = "LSP is not ready for this file"
     app.outlinePanel.lastRequestTick = getTicks()
     return
   app.lspThread.requestDocumentSymbols(path, forOutline = true)
+  app.outlinePanel.path = path
+  if app.outlinePanel.symbols.len == 0:
+    app.outlinePanel.message = "Loading symbols..."
   app.outlinePanel.lastRequestTick = getTicks()
   app.outlinePanel.lastTextVersion = b.ed.textVersion()
 
@@ -329,10 +333,14 @@ proc pollOutlineSymbols(app: App) =
   if path.len == 0:
     return
   let lang = languageIdFor(path)
-  if app.lspThread == nil or not app.lspThread.isReady.load(moAcquire) or
-     lang != app.lspLanguage:
+  let lspReady = app.lspThread != nil and not app.lspStarting and
+                 app.lspThread.isReady.load(moAcquire) and lang == app.lspLanguage
+  if not lspReady:
     if now - app.outlinePanel.lastRequestTick > 1500:
       app.requestOutlineSymbolsNow()
+    return
+  # Give didOpen notifications time to reach the server after LSP becomes ready.
+  if app.lspReadyTick == 0 or now - app.lspReadyTick < 500:
     return
   if b.ed.textVersion() != app.outlinePanel.lastTextVersion and
      now - app.outlinePanel.lastRequestTick > 600:

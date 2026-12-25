@@ -171,6 +171,7 @@ type
     # LSP
     lspServer: string
     lspLanguage: string
+    lspReadyTick: int
     lspThread: LSPThread
     lspStarting: bool
     lspErrorMsg: string
@@ -1074,6 +1075,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       for resp in responses:
         if resp.kind == lmkReady:
           app.lspStarting = false
+          app.lspReadyTick = getTicks()
           stderr.writeLine("[app] LSP ready, notifying didOpen for all open " & app.lspLanguage & " buffers")
           var notifiedPaths: seq[string]
           for b in app.buffers:
@@ -1167,7 +1169,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
             discard app.notificationManager.info("No references found")
         of lmkDocumentSymbols:
           stderr.writeLine("[app] lmkDocumentSymbols received: symbols=" & $resp.symbols.len)
-          if resp.int1 == 1:
+          if resp.int1 == 1 and resp.str1 == app.outlinePanel.path:
             app.outlinePanel.setSymbols(resp.str1, resp.symbols)
             if resp.symbols.len == 0:
               app.outlinePanel.message = "No symbols found"
