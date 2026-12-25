@@ -1399,7 +1399,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       # Draw tab buttons: "Problems", "Terminal", "Debug"
       let tabW = 90
       let accentC = currentTheme.getColor(tcAccent)
-      let fm = app.font.getFontMetrics()
+      let fm = app.uiFont.getFontMetrics()
       let textY = tabStripBounds.y + (tabStripBounds.h - fm.lineHeight) div 2
       let tabLabels = ["Problems", "Terminal", "Debug"]
       for ti, lbl in tabLabels:
@@ -1411,11 +1411,11 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         if isActive:
           fillRect(tabBounds, currentTheme.getColor(tcBackground))
           fillRect(rect(tx, tabStripBounds.y + tabStripBounds.h - 2, tabW, 2), accentC)
-        discard drawText(app.font, tx + 8, textY, lbl,
+        discard drawText(app.uiFont, tx + 8, textY, lbl,
                          currentTheme.getColor(tcText), color(0, 0, 0, 0))
 
       # Close button and drag handle on the right
-      discard drawText(app.font, tabStripBounds.x + tabStripBounds.w - 20, textY,
+      discard drawText(app.uiFont, tabStripBounds.x + tabStripBounds.w - 20, textY,
                        "×", currentTheme.getColor(tcTextSecondary), color(0, 0, 0, 0))
       let handleX = tabStripBounds.x + tabStripBounds.w - 50
       let handleY = textY + (fm.lineHeight - 4) div 2
