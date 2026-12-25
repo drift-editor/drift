@@ -905,9 +905,10 @@ proc dispatchInputEvent*(app: App; e: Event; layout: AppLayout;
     app.cancelActiveInteraction()
     ctl.consumed = true
     return app.requestQuitConfirmation()
-  of WindowResizeEvent:
-    app.width = e.x
-    app.height = e.y
+  of WindowResizeEvent, WindowMetricsEvent:
+    if e.x > 0 and e.y > 0:
+      app.width = e.x
+      app.height = e.y
     ctl.consumed = true
     return false
   of WindowFocusLostEvent:

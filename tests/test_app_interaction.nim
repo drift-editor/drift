@@ -592,4 +592,24 @@ block problemsContextMenu:
   app.bottomPanelTab = "terminal"
   app.diagPanel.store = DiagnosticStore()
 
+block windowResizeMetrics:
+  let baseW = app.width
+  let baseH = app.height
+  check(not app.dispatchInputEvent(Event(kind: WindowMetricsEvent,
+    x: baseW + 140, y: baseH + 90), layout, editorLayout),
+    "WindowMetricsEvent does not quit the app")
+  check(app.width == baseW + 140 and app.height == baseH + 90,
+        "WindowMetricsEvent updates app width and height")
+  check(app.interaction.consumed, "WindowMetricsEvent is marked consumed")
+
+  discard app.dispatchInputEvent(Event(kind: WindowMetricsEvent,
+    x: 0, y: 0), layout, editorLayout)
+  check(app.width == baseW + 140 and app.height == baseH + 90,
+        "zero-sized minimize metrics do not clobber window dimensions")
+
+  discard app.dispatchInputEvent(Event(kind: WindowResizeEvent,
+    x: baseW + 50, y: baseH + 30), layout, editorLayout)
+  check(app.width == baseW + 50 and app.height == baseH + 30,
+        "legacy WindowResizeEvent still updates dimensions")
+
 echo "All app interaction tests passed!"
