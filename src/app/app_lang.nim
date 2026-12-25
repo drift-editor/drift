@@ -135,8 +135,15 @@ proc updateBracketMatchMarkers(app: App) =
   let b = app.buffers[app.currentBuffer]
   if b.isImage:
     return
+  if app.lastBracketCacheId >= 0 and
+     app.lastBracketBuffer == app.currentBuffer and
+     app.lastBracketCacheId == b.ed.cacheId and
+     app.lastBracketCursorPos == b.ed.cursor:
+    return
   let text = b.ed.fullText()
   let off = offsetAtLineCol(text, b.ed.currentLine, b.ed.currentCol)
+  app.lastBracketCacheId = b.ed.cacheId
+  app.lastBracketCursorPos = b.ed.cursor
   if app.lastBracketBuffer != app.currentBuffer or app.lastBracketCursorOff != off:
     # Clear previous buffer markers
     if app.lastBracketBuffer >= 0 and app.lastBracketBuffer < app.buffers.len and app.lastBracketBuffer != app.currentBuffer:

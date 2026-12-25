@@ -983,5 +983,6 @@ proc dispatchInputEvent*(app: App; e: Event; layout: AppLayout;
     discard app.handleTextInput(e, layout, editorLayout)
   else:
     discard
-  app.updateHoverAndCursor(layout, editorLayout)
+  if e.kind in {MouseDownEvent, MouseMoveEvent, MouseUpEvent, MouseWheelEvent}:
+    app.updateHoverAndCursor(layout, editorLayout)
   false

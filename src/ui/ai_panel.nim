@@ -7,6 +7,7 @@ import uirelays/screen
 import uirelays/input
 import theme, icons
 import ../utils/md_segments
+import ../utils/ime_cocoa
 
 const
   HeaderHeight = 32
@@ -142,6 +143,7 @@ type
   AIPanel* = ref object
     messages*: seq[ChatMessage]
     inputText*: string
+    compositionText*: string   ## Active IME marked-text preview at the caret.
     cursorPos*: int
     selectionStart*: int
     selectionEnd*: int
@@ -310,20 +312,23 @@ proc layoutParagraph(text: string; paraStart, paraEnd: int; font: Font; maxW: in
 
   var lineStart = paraStart
   var lineEnd = paraStart
+  var lineW = 0
   var pos = paraStart
   while pos < paraEnd:
     if text[pos] == ' ':
+      let spaceStart = pos
       while pos < paraEnd and text[pos] == ' ':
         inc pos
+      lineW += font.measureText(text[spaceStart ..< pos]).w
       lineEnd = pos
       continue
     let wordStart = pos
     while pos < paraEnd and text[pos] != ' ':
       inc pos
     let wordEnd = pos
+    let wordW = font.measureText(text[wordStart ..< wordEnd]).w
 
-    if lineEnd > lineStart and
-       font.measureText(text[lineStart ..< wordEnd]).w > maxW:
+    if lineEnd > lineStart and lineW + wordW > maxW:
       var trimEnd = lineEnd
       while trimEnd > lineStart and text[trimEnd - 1] == ' ':
         dec trimEnd
@@ -332,28 +337,40 @@ proc layoutParagraph(text: string; paraStart, paraEnd: int; font: Font; maxW: in
                              startByte: lineStart, endByte: trimEnd))
         lineStart = wordStart
         lineEnd = wordStart
+        lineW = 0
         pos = wordStart
         continue
       lineStart = wordStart
       lineEnd = wordStart
+      lineW = 0
 
-    if font.measureText(text[wordStart ..< wordEnd]).w > maxW:
-      # A single word wider than the field: hard-break on rune boundaries.
+    if wordW > maxW:
+      # Overlong token (long URL or unspaced CJK run): measure each rune once,
+      # then greedily pack runes by accumulated width in O(n) total work.
+      var runeStarts: seq[int] = @[]
+      var runeWidths: seq[int] = @[]
+      var r = wordStart
+      while r < wordEnd:
+        let nb = nextRuneBoundary(text, r)
+        runeStarts.add(r)
+        runeWidths.add(font.measureText(text[r ..< nb]).w)
+        r = nb
       var chunkStart = wordStart
-      var chunkEnd = wordStart
-      while chunkEnd < wordEnd:
-        let nb = nextRuneBoundary(text, chunkEnd)
-        if chunkEnd > chunkStart and
-           font.measureText(text[chunkStart ..< nb]).w > maxW:
-          lines.add(VisualLine(text: text[chunkStart ..< chunkEnd],
-                               startByte: chunkStart, endByte: chunkEnd))
-          chunkStart = chunkEnd
-        else:
-          chunkEnd = nb
+      var chunkW = 0
+      for i in 0 ..< runeStarts.len:
+        let curStart = runeStarts[i]
+        if curStart > chunkStart and chunkW + runeWidths[i] > maxW:
+          lines.add(VisualLine(text: text[chunkStart ..< curStart],
+                               startByte: chunkStart, endByte: curStart))
+          chunkStart = curStart
+          chunkW = 0
+        chunkW += runeWidths[i]
       lineStart = chunkStart
-      lineEnd = chunkEnd
+      lineEnd = wordEnd
+      lineW = chunkW
     else:
       lineEnd = wordEnd
+      lineW += wordW
 
   if lineEnd > lineStart:
     lines.add(VisualLine(text: text[lineStart ..< lineEnd],
@@ -689,6 +706,14 @@ proc inputEdited(panel: AIPanel) =
   panel.ensureCaretVisible()
   panel.hasDesiredCaretX = false
 
+proc handleComposition*(panel: AIPanel, text: string) =
+  ## Update the IME marked-text preview shown at the caret (not yet committed).
+  panel.compositionText = text
+  panel.resetInputBlink()
+  if panel.layoutWidth > 0:
+    panel.ensureInputLayout()
+    panel.ensureCaretVisible()
+
 # ---------------------------------------------------------------------------
 # Composer undo / redo
 # ---------------------------------------------------------------------------
@@ -803,6 +828,7 @@ proc sendCurrentMessage*(panel: AIPanel) =
   while panel.messages.len > MaxMessages:
     panel.messages.delete(0)
   panel.inputText = ""
+  panel.compositionText = ""
   panel.cursorPos = 0
   panel.selectionStart = 0
   panel.selectionEnd = 0
@@ -1017,6 +1043,7 @@ proc replaceSelection(panel: AIPanel, text: string, coalesce: bool = false) =
     panel.cursorPos = panel.cursorPos + text.len
   panel.selectionStart = panel.cursorPos
   panel.selectionEnd = panel.cursorPos
+  panel.compositionText = ""
   panel.resetInputBlink()
   panel.inputEdited()
 
@@ -1162,6 +1189,7 @@ proc handleKey*(panel: AIPanel, e: Event): bool =
     if panel.focused:
       panel.focused = false
       panel.mouseSelecting = false
+      panel.compositionText = ""
       return true
     return false
   of KeyA:
@@ -2090,17 +2118,31 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
       let lineY = textOriginY + (i - firstLine) * lineH
       discard font.drawText(textOriginX, lineY, line.text, textC, color(0, 0, 0, 0))
 
-  # Cursor blink
+  # Cursor blink and IME composition preview
   var blink = false
+  var cursorLine = 0
+  var cursorX = 0
   if panel.focused:
     let ticks = getTicks()
     if ticks - panel.lastBlinkTick > 500:
       panel.cursorVisible = not panel.cursorVisible
       panel.lastBlinkTick = ticks
     blink = panel.cursorVisible
+    (cursorLine, cursorX) = caretVisualPos(panel.inputLayout, panel.cursorPos, font)
+    if cursorLine >= panel.inputScrollTop and
+       cursorLine < panel.inputScrollTop + panel.visibleInputLines():
+      let drawCursorX = textOriginX + cursorX
+      let drawCursorY = textOriginY + (cursorLine - panel.inputScrollTop) * lineH
+      updateImeCaretRect(drawCursorX, drawCursorY, 2, lineH)
+      if panel.compositionText.len > 0:
+        let compW = max(2, font.measureText(panel.compositionText).w)
+        let compBg = color(accentC.r, accentC.g, accentC.b, 55)
+        fillRect(rect(drawCursorX, drawCursorY, compW, lineH), compBg)
+        discard font.drawText(drawCursorX, drawCursorY, panel.compositionText,
+                              textC, color(0, 0, 0, 0))
+        fillRect(rect(drawCursorX, drawCursorY + lineH - 2, compW, 2), accentC)
 
   if panel.focused and blink:
-    let (cursorLine, cursorX) = caretVisualPos(panel.inputLayout, panel.cursorPos, font)
     if cursorLine >= panel.inputScrollTop and
        cursorLine < panel.inputScrollTop + panel.visibleInputLines():
       let drawCursorX = textOriginX + cursorX

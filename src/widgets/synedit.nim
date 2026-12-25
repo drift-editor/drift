@@ -2766,6 +2766,9 @@ proc deselect*(s: var SynEdit) {.inline.} =
   s.selected.b = -1
 
 proc hasSelection*(s: SynEdit): bool {.inline.} = s.selected.b >= 0
+
+proc selectionRange*(s: SynEdit): tuple[a, b: int] {.inline.} =
+  result = s.selected
   ## Whether anything is selected. What a key does can turn on it: Ctrl+C is
   ## a copy when there is something to copy, and whatever the widget's owner
   ## makes of it when there is not.

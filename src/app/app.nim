@@ -18,6 +18,7 @@ import ../core/recent_files
 import ../core/keybindings as kb
 import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, indent, pane_tree, word_index]
 import ../utils/text
+import ../utils/[text_cache, ime_cocoa]
 import ../utils/encoding
 import ../utils/file_watcher
 import ../utils/file_search
@@ -210,6 +211,11 @@ type
     lastKeybindingsMtime: float
     lastBracketBuffer: int
     lastBracketCursorOff: int
+    lastBracketCacheId: int
+    lastBracketCursorPos: int
+    aiChipsSelCacheValid: bool
+    aiChipsSelCacheId, aiChipsSelA, aiChipsSelB: int
+    aiChipsSelText: string
 
 const
   TerminalHeight = 200
@@ -367,6 +373,7 @@ proc showWorkspaceSearch*(app: App) =
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, showOutlinePanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
+  app.lastBracketCacheId = -1
   app.refreshAiIdentity()
   app.aiPanel.modelPreset = config.aiModelPreset
   proc sendAiPrompt(promptText: string) =
@@ -562,6 +569,8 @@ proc init*(app: App) =
 
   setIconScale(layout.scaleX)
   loadIcons()
+  installTextCache()
+  installImeShim()
 
   # Editor pane tab bars
   app.tabBar = app.ensurePaneTabBar(0)
@@ -975,9 +984,59 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     lastFrameTime = now
     app.notificationManager.updateViewport(rect(0, 0, app.width, app.height))
 
-    let layout = computeLayout(app.width, app.height, app.sidebarVisible, app.showTerminal, app.terminalHeight, app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
+    var layout = computeLayout(app.width, app.height, app.sidebarVisible, app.showTerminal, app.terminalHeight, app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
+    var editorLayout = app.editorLayoutFor(layout.editor)
+
+    var e = default Event
+    var waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
+    if app.gitPanelDirty and app.showGitPanel and app.sidebarVisible:
+      let remaining = app.gitPanelRefreshDueTick - getTicks()
+      waitMs = min(waitMs, max(1, remaining))
+    discard waitEvent(e, waitMs, {WantTextInput})
+
+    # Central authoritative input dispatch. Drain everything already queued
+    # before painting so a burst of keystrokes produces one frame, not one per
+    # intermediate KeyDown/TextInput/KeyUp event.
+    var sawVisualEvent = e.kind != KeyUpEvent
+    var evCount = 0
+    var currentEv = e
+    var dispatchAnother = true
+    while dispatchAnother and evCount < 256:
+      let isMouse = currentEv.kind in {MouseDownEvent, MouseMoveEvent, MouseUpEvent, MouseWheelEvent}
+      if isMouse or app.interaction.hasActive:
+        app.rootNode = buildNodeTree(app, layout)
+      if app.dispatchInputEvent(currentEv, layout, editorLayout) or app.quitRequested:
+        running = false
+        break
+      inc evCount
+      if isMouse or currentEv.kind in {WindowResizeEvent, WindowMetricsEvent}:
+        layout = computeLayout(app.width, app.height, app.sidebarVisible, app.showTerminal, app.terminalHeight, app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
+        editorLayout = app.editorLayoutFor(layout.editor)
+      if pollEvent(e, {WantTextInput}):
+        currentEv = e
+        if currentEv.kind != KeyUpEvent:
+          sawVisualEvent = true
+      else:
+        dispatchAnother = false
+
+    let compEvents = popImeCompositions()
+    if compEvents.len > 0:
+      sawVisualEvent = true
+      if app.aiPanelVisible and app.focus == afAiPanel:
+        for c in compEvents:
+          app.aiPanel.handleComposition(c)
+      else:
+        app.aiPanel.handleComposition("")
+
+    if not running:
+      break
+    if not sawVisualEvent:
+      continue
+
+    app.rootNode = buildNodeTree(app, layout)
+    layout = computeLayout(app.width, app.height, app.sidebarVisible, app.showTerminal, app.terminalHeight, app.sidebarWidth, app.aiPanelVisible, app.aiPanelWidth)
+    editorLayout = app.editorLayoutFor(layout.editor)
     let sidebarBounds = layout.sidebar
-    let editorLayout = app.editorLayoutFor(layout.editor)
     let inlineSearchVisible = app.searchPanel.isVisible and app.searchPanel.inline
     let inlineSearchBounds = app.inlineSearchBoundsFor(editorLayout)
     let editorBounds = app.paneEditorBounds(editorLayout, app.activePaneId)
@@ -988,22 +1047,9 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     let termHeaderBounds = layout.termHeader
     let termContentBounds = rect(termBounds.x, termBounds.y + TerminalHeaderHeight, termBounds.w, max(0, termBounds.h - TerminalHeaderHeight))
 
+    # Drawing
     # Background
     fillRect(rect(0, 0, app.width, app.height), currentTheme.getColor(tcBackground))
-
-    var e = default Event
-    var waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
-    if app.gitPanelDirty and app.showGitPanel and app.sidebarVisible:
-      let remaining = app.gitPanelRefreshDueTick - getTicks()
-      waitMs = min(waitMs, max(1, remaining))
-    discard waitEvent(e, waitMs, {WantTextInput})
-
-    # Central authoritative input dispatch.
-    app.rootNode = buildNodeTree(app, layout)
-    if app.dispatchInputEvent(e, layout, editorLayout) or app.quitRequested:
-      running = false
-
-    # Drawing
 
     # Title bar background
     fillRect(rect(0, 0, app.width, TopBarHeight), currentTheme.getColor(tcBackground))

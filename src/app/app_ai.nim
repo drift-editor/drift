@@ -93,13 +93,23 @@ proc refreshAiContextChips*(app: App) =
       chips.add(ContextChip(kind: "cursor", label: "Line " & $lineNo,
                             payload: "Cursor at line " & $lineNo,
                             key: "cursor|" & b.path & "|" & $lineNo))
-      let selText = b.ed.getSelectedText()
-      if selText.len > 0 and selText.len < 2000:
-        chips.add(ContextChip(
-          kind: "selection",
-          label: "Sel " & $selText.len & " chars",
-          payload: "Selected text:\n```\n" & selText & "\n```",
-          key: "selection|" & b.path & "|" & $selText.len & "|" & selText))
+      let (selA, selB) = b.ed.selectionRange()
+      let selLen = if selB >= selA and selB >= 0: selB - selA + 1 else: 0
+      if selLen > 0 and selLen < 2000:
+        if not app.aiChipsSelCacheValid or app.aiChipsSelCacheId != b.ed.cacheId or
+           app.aiChipsSelA != selA or app.aiChipsSelB != selB:
+          app.aiChipsSelText = b.ed.getSelectedText()
+          app.aiChipsSelCacheId = b.ed.cacheId
+          app.aiChipsSelA = selA
+          app.aiChipsSelB = selB
+          app.aiChipsSelCacheValid = true
+        let selText = app.aiChipsSelText
+        if selText.len > 0 and selText.len < 2000:
+          chips.add(ContextChip(
+            kind: "selection",
+            label: "Sel " & $selText.len & " chars",
+            payload: "Selected text:\n```\n" & selText & "\n```",
+            key: "selection|" & b.path & "|" & $selText.len & "|" & selText))
   app.aiPanel.setContextChips(chips)
 
 proc buildAiPrompt*(app: App, text: string): string =
