@@ -2250,7 +2250,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
       "fs": {"readTextFile": true, "writeTextFile": true},
       "terminal": true
     },
-    "clientInfo": {"name": "drift", "title": "Drift", "version": "0.2.2"}
+    "clientInfo": {"name": "drift", "title": "Drift", "version": "0.2.3"}
   })
 
   var initDone = false
