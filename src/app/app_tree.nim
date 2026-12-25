@@ -530,15 +530,25 @@ template buildEditorRoot*(app, layout): Node =
         app.showTerminal = false
         if app.focus == afTerminal: app.focus = afEditor
         return true
-      # Tab clicks (left side: three tabs each ~90px wide)
-      let tabW = 90
-      if e.x < hdr.x + tabW:
+      let strip = app.bottomTabStrip(hdr)
+      let pos = point(e.x, e.y)
+      if strip.dotsRect.contains(pos):
+        app.showTerminalMenu(e.x, e.y)
+        return true
+      for i, r in strip.extraSessionRects:
+        if r.contains(pos):
+          if e.x >= r.x + r.w - TermTabCloseWidth:
+            app.closeTermSession(i + 1)
+          else:
+            app.switchTermSession(i + 1)
+          return true
+      if strip.problemsRect.contains(pos):
         app.bottomPanelTab = "problems"
         return true
-      elif e.x < hdr.x + tabW * 2:
-        app.bottomPanelTab = "terminal"
+      elif strip.termRect.contains(pos):
+        app.switchTermSession(0)
         return true
-      elif e.x < hdr.x + tabW * 3:
+      elif strip.debugRect.contains(pos):
         app.bottomPanelTab = "debug"
         return true
       else:

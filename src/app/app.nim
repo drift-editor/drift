@@ -97,7 +97,10 @@ type
     fileExplorer: FileExplorer
     gitPanel: GitPanel
     statusBar: StatusBar
-    term: Terminal
+    terms: seq[Terminal]   ## terminal sessions (F22); one per running shell
+    activeTerm: int        ## index into terms
+    termNums: seq[int]     ## stable display numbers, parallel to terms
+    nextTermNum: int
     commandPalette: CommandPalette
     searchPanel: SearchPanel
     words: WordIndex
@@ -228,6 +231,10 @@ const
   TerminalHeight = 200
   GitPanelRefreshDebounceMs = 400
   GitPanelRefreshMaxDelayMs = 1500
+  # Bottom-panel header geometry (shared by render and hit testing)
+  BottomTabWidth = 90          ## Problems / Terminal / Debug tab cells
+  TermDotsWidth = 24           ## ⋯ menu zone at the right edge of Terminal tab
+  TermTabCloseWidth = 16       ## × zone at the right of an extra session tab
 
 proc focus*(app: App): AppFocus {.inline.} =
   app.interaction.focus.area
@@ -241,6 +248,11 @@ proc mouseY*(app: App): int {.inline.} =
   app.interaction.pointer.pos.y
 proc `mouseY=`*(app: App; y: int) {.inline.} =
   app.interaction.pointer.pos.y = y
+
+template term*(app: App): untyped =
+  ## The active terminal session. Kept spelled `app.term` so the many call
+  ## sites read as before; sessions are managed in app_terminal.
+  app.terms[app.activeTerm]
 
 proc markGitPanelDirty*(app: App; delayMs = GitPanelRefreshDebounceMs;
                         nowTick = getTicks()) =
@@ -346,7 +358,8 @@ proc setTheme*(app: App, name: string) =
       app.buffers[i].diffView.leftEd.theme = driftSyneditTheme()
       app.buffers[i].diffView.rightEd.theme = driftSyneditTheme()
       app.buffers[i].diffView.applyDecorations()
-  app.term.ed.theme = driftSyneditTheme()
+  for i in 0 ..< app.terms.len:
+    app.terms[i].ed.theme = driftSyneditTheme()
   app.comp.theme = app.editorTheme()
 
 proc saveAppConfig(app: App) =
@@ -498,6 +511,7 @@ include app_lang
 include app_status
 include app_buffers
 include app_navigation
+include app_terminal
 include app_panes
 include app_md_preview
 include app_lsp
@@ -691,8 +705,11 @@ proc init*(app: App) =
 
   app.statusBar = newStatusBar()
 
-  # Terminal
-  app.term = createTerminal(app.termFont, driftSyneditTheme())
+  # Terminal (first session; more via New Terminal, F22)
+  app.terms = @[createTerminal(app.termFont, driftSyneditTheme())]
+  app.activeTerm = 0
+  app.termNums = @[1]
+  app.nextTermNum = 2
 
   # Overlays
   app.commandPalette = newCommandPalette()
@@ -1604,32 +1621,38 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       fillRect(rect(tabStripBounds.x, tabStripBounds.y, tabStripBounds.w, 1), borderC)
       fillRect(rect(tabStripBounds.x, tabStripBounds.y + tabStripBounds.h - 1, tabStripBounds.w, 1), borderC)
 
-      # Draw tab buttons: "Problems", "Terminal", "Debug"
-      let tabW = 90
+      # Fixed tabs Problems / Terminal / Debug; extra terminal sessions after Debug
       let accentC = currentTheme.getColor(tcAccent)
       let fm = app.uiFont.getFontMetrics()
       let textY = tabStripBounds.y + (tabStripBounds.h - fm.lineHeight) div 2
-      let tabLabels = ["Problems", "Terminal", "Debug"]
-      for ti, lbl in tabLabels:
-        let tx = tabStripBounds.x + ti * tabW
-        let tabBounds = rect(tx, tabStripBounds.y, tabW, tabStripBounds.h)
-        let isActive = (ti == 0 and app.bottomPanelTab == "problems") or
-                       (ti == 1 and app.bottomPanelTab == "terminal") or
-                       (ti == 2 and app.bottomPanelTab == "debug")
+      let strip = app.bottomTabStrip(tabStripBounds)
+      template drawBottomTab(r: coords.Rect; label: string; isActive: bool) =
         if isActive:
-          fillRect(tabBounds, currentTheme.getColor(tcBackground))
-          fillRect(rect(tx, tabStripBounds.y + tabStripBounds.h - 2, tabW, 2), accentC)
-        discard drawText(app.uiFont, tx + 8, textY, lbl,
+          fillRect(r, currentTheme.getColor(tcBackground))
+          fillRect(rect(r.x, r.y + r.h - 2, r.w, 2), accentC)
+        discard drawText(app.uiFont, r.x + 8, textY, label,
                          currentTheme.getColor(tcText), color(0, 0, 0, 0))
 
-      # Close button and drag handle on the right
+      drawBottomTab(strip.problemsRect, "Problems", app.bottomPanelTab == "problems")
+      drawBottomTab(strip.termRect, "Terminal",
+                    app.bottomPanelTab == "terminal" and app.activeTerm == 0)
+      let dotsY = tabStripBounds.y + (tabStripBounds.h - 3) div 2
+      for i in 0..2:
+        fillRect(rect(strip.dotsRect.x + 7 + i * 5, dotsY, 3, 3),
+                 currentTheme.getColor(tcTextSecondary))
+      drawBottomTab(strip.debugRect, "Debug", app.bottomPanelTab == "debug")
+
+      for i, r in strip.extraSessionRects:
+        let si = i + 1
+        drawBottomTab(r, "Term " & $app.termNums[si],
+                      app.bottomPanelTab == "terminal" and si == app.activeTerm)
+        discard drawText(app.uiFont, r.x + r.w - 14, textY, "×",
+                         currentTheme.getColor(tcTextSecondary), color(0, 0, 0, 0))
+
+      # Close button on the right; the empty header between chips and close
+      # stays a drag handle for resizing the panel.
       discard drawText(app.uiFont, tabStripBounds.x + tabStripBounds.w - 20, textY,
                        "×", currentTheme.getColor(tcTextSecondary), color(0, 0, 0, 0))
-      let handleX = tabStripBounds.x + tabStripBounds.w - 50
-      let handleY = textY + (fm.lineHeight - 4) div 2
-      for i in 0..2:
-        fillRect(rect(handleX + i * 6, handleY, 4, 4),
-                 currentTheme.getColor(tcTextSecondary))
 
       # Content area
       if app.bottomPanelTab == "problems":
@@ -1687,6 +1710,8 @@ proc cleanup*(app: App) =
     app.lspThread.shutdown()
   if app.dapThread != nil:
     app.dapThread.shutdown()
+  for i in 0 ..< app.terms.len:
+    app.terms[i].shutdown()
   closeFont(app.font)
   if app.uiFont != app.font:
     closeFont(app.uiFont)

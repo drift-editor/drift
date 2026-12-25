@@ -49,6 +49,8 @@ type
     searchWholeWord*: bool
     searchRememberOptions*: bool
     searchHistory*: seq[string]
+    # Terminal
+    terminalCopyOnSelect*: bool  ## F23: copy terminal selection to clipboard on mouse-up
 
   SettingKind* = enum
     skBool
@@ -109,7 +111,8 @@ proc defaultConfig*(): AppConfig =
     searchUseRegex: false,
     searchWholeWord: false,
     searchRememberOptions: true,
-    searchHistory: @[]
+    searchHistory: @[],
+    terminalCopyOnSelect: false
   )
 
 proc loadConfig*(): AppConfig =

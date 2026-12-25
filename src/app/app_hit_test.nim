@@ -64,8 +64,16 @@ proc terminalHeaderHit(app: App; layout: AppLayout; x, y: int): HitTarget =
   result = HitTarget(kind: hkResizeHandle, nodeId: "terminalHeader",
                      bounds: hdr, paneId: -1, cursor: curSizeNS,
                      interactive: true)
-  let tabW = 90
-  if x > hdr.x + hdr.w - 30 or x < hdr.x + tabW * 3:
+  let strip = app.bottomTabStrip(hdr)
+  let p = point(x, y)
+  var onControl = x > hdr.x + hdr.w - 30 or
+                  strip.problemsRect.contains(p) or
+                  strip.termRect.contains(p) or
+                  strip.debugRect.contains(p)
+  if not onControl:
+    for r in strip.extraSessionRects:
+      if r.contains(p): onControl = true; break
+  if onControl:
     result.kind = hkControl
     result.cursor = curHand
 

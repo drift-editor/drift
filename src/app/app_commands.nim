@@ -102,6 +102,16 @@ template initCommands*(app: untyped): untyped =
       app.showTerminal = not app.showTerminal
       app.focus = if app.showTerminal: afTerminal else: afEditor
 
+    # Terminal sessions and actions (F22/F23)
+    app.commands.bindKey({CtrlPressed, AltPressed}, KeyT, "terminal.new")
+    app.commands.register("terminal.new") do (): discard app.newTermSession()
+    app.commands.register("terminal.close") do ():
+      app.closeTermSession(app.activeTerm)
+    app.commands.register("terminal.copy") do (): app.terminalCopySelection()
+    app.commands.register("terminal.clear") do (): app.terminalClear()
+    app.commands.register("terminal.toggleCopyOnSelect") do ():
+      app.toggleTermCopyOnSelect()
+
     app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyG, "view.toggleGit")
     app.commands.register("view.toggleGit") do ():
       app.showGitPanel = not app.showGitPanel

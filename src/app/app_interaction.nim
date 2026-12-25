@@ -53,6 +53,10 @@ proc finishTerminalInput*(app: App; layout: AppLayout) =
   let bounds = app.terminalInputBounds
   let act = app.term.postRenderAction(app.terminalInputEvent, bounds,
                                       app.terminalInputImmediate)
+  # F23 copy-on-select: a finished mouse selection goes straight to the clipboard
+  if app.config.terminalCopyOnSelect and
+     app.terminalInputEvent.kind == MouseUpEvent and app.term.ed.hasSelection:
+    app.terminalCopySelection()
   case act.kind
   of openFile:
     if fileExists(act.file):

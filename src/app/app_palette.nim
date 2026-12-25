@@ -60,6 +60,16 @@ template registerPaletteCommands*(app: untyped): untyped =
     proc() =
       app.showTerminal = not app.showTerminal
       if app.showTerminal: app.focus = afTerminal else: app.focus = afEditor)
+  app.commandPalette.registerCommand("terminal.new", "New Terminal", "Open another terminal session", ccView, "Ctrl+Alt+T",
+    proc() = discard app.newTermSession())
+  app.commandPalette.registerCommand("terminal.close", "Close Terminal", "Close the active terminal session", ccView, "",
+    proc() = app.closeTermSession(app.activeTerm))
+  app.commandPalette.registerCommand("terminal.copy", "Terminal: Copy", "Copy the terminal selection to the clipboard", ccView, "",
+    proc() = app.terminalCopySelection())
+  app.commandPalette.registerCommand("terminal.clear", "Terminal: Clear", "Clear the active terminal's output", ccView, "",
+    proc() = app.terminalClear())
+  app.commandPalette.registerCommand("terminal.toggleCopyOnSelect", "Terminal: Toggle Copy on Select", "Copy terminal selections to the clipboard automatically", ccView, "",
+    proc() = app.toggleTermCopyOnSelect())
   app.commandPalette.registerCommand("git.reviewChanges", "Review Changes", "Send local git changes to AI for review", ccGit, "Ctrl+Shift+R",
     proc() = app.reviewChanges())
   app.commandPalette.registerCommand("git.copyOldHunk", "Copy Old Hunk", "Copy the original text of the diff hunk at the cursor line", ccGit, "",

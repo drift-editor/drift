@@ -174,20 +174,21 @@ type
                       ## where to wrap, and answering 80x24 out of habit is
                       ## how output ends up folded somewhere other than the
                       ## edge it is being drawn against.
+    quit: bool        ## stop the program if one is running, then end the
+                      ## thread. `shutdown` sends this and joins.
 
   ThreadReply = object
     text: string     ## output to append, may end mid-line
     finished: bool   ## the process is over; nothing more will come
 
-var owner = 0
-  ## The terminal whose program the thread below is running, by `Terminal.id`;
-  ## 0 when nothing is. There is one thread and one pair of channels, so there
-  ## is one program at a time, and a second panel that asks while it runs is
-  ## told so rather than having somebody else's output handed to it.
-var requests: Channel[ThreadTask]
-requests.open()
-var responses: Channel[ThreadReply]
-responses.open()
+  ExecState = object
+    ## One program runner per terminal: its own channel pair and thread, so
+    ## several terminals can run programs at the same time without sharing
+    ## anybody else's output. Created lazily on the first command (`ensureExec`)
+    ## and torn down by `shutdown`.
+    requests: Channel[ThreadTask]
+    responses: Channel[ThreadReply]
+    thread: Thread[ptr ExecState]
 
 const EndToken = "\e"
   ## Only a *request*: asks the thread to terminate the running process.
@@ -266,7 +267,7 @@ proc panelEnv(): StringTableRef =
           forcedEnv["GIT_CONFIG_VALUE_" & $i] = value
   result = forcedEnv
 
-proc execThreadProc() {.thread.} =
+proc execThreadProc(state: ptr ExecState) {.thread.} =
   when defined(posix):
     var p: Pty
   else:
@@ -283,32 +284,39 @@ proc execThreadProc() {.thread.} =
       let exitCode = p.waitForExit()
       p.close()
     if exitCode != 0:
-      responses.send ThreadReply(
+      state.responses.send ThreadReply(
         text: "Process terminated with exitcode: " & $exitCode & "\L")
-    responses.send ThreadReply(finished: true)
+    state.responses.send ThreadReply(finished: true)
+
+  template killProgram() =
+    when defined(posix):
+      # A signal to the program in front, which is what Ctrl+C is. A
+      # program that means to catch it gets the chance to, and one that
+      # spawned others takes them with it.
+      p.interrupt()
+      # Give it a moment to go on its own before insisting.
+      var waited = 0
+      while p.running() and waited < 300:
+        os.sleep 20
+        inc waited, 20
+      if p.running(): p.terminate()
+    else:
+      p.terminate()
+    reap()
 
   while true:
-    var tasks = requests.peek()
+    var tasks = state.requests.peek()
     if tasks == 0 and not started: tasks = 1
     if tasks > 0:
       for i in 0..<tasks:
-        let task = requests.recv()
+        let task = state.requests.recv()
+        if task.quit:
+          if started:
+            killProgram()
+          return
         if task.cmd == EndToken:
           if started:
-            when defined(posix):
-              # A signal to the program in front, which is what Ctrl+C is. A
-              # program that means to catch it gets the chance to, and one that
-              # spawned others takes them with it.
-              p.interrupt()
-              # Give it a moment to go on its own before insisting.
-              var waited = 0
-              while p.running() and waited < 300:
-                os.sleep 20
-                inc waited, 20
-              if p.running(): p.terminate()
-            else:
-              p.terminate()
-            reap()
+            killProgram()
         else:
           if not started:
             let (bin, args) = cmdToArgs(task.cmd)
@@ -317,8 +325,8 @@ proc execThreadProc() {.thread.} =
                            max(task.cols, 20), max(task.rows, 4))
               started = p.alive
               if not started:
-                responses.send ThreadReply(text: "cannot run: " & bin & "\L")
-                responses.send ThreadReply(finished: true)
+                state.responses.send ThreadReply(text: "cannot run: " & bin & "\L")
+                state.responses.send ThreadReply(finished: true)
             else:
               try:
                 p = startProcess(bin, task.cwd, args, env = panelEnv(),
@@ -327,8 +335,8 @@ proc execThreadProc() {.thread.} =
                 started = true
               except:
                 started = false
-                responses.send ThreadReply(text: getCurrentExceptionMsg())
-                responses.send ThreadReply(finished: true)
+                state.responses.send ThreadReply(text: getCurrentExceptionMsg())
+                state.responses.send ThreadReply(finished: true)
           else:
             when defined(posix):
               # The line goes to the terminal driver, which is what a program
@@ -349,14 +357,11 @@ proc execThreadProc() {.thread.} =
         let n = readAvailable(p, chunk)
         if n > 0:
           chunk.setLen n
-          responses.send ThreadReply(text: chunk)
+          state.responses.send ThreadReply(text: chunk)
         else:
           reap()      # the far end has gone
       elif not p.running:
         reap()        # exited without closing it (a child still holds it)
-
-var backgroundThread: Thread[void]
-createThread[void](backgroundThread, execThreadProc)
 
 # ---------------------------------------------------------------------------
 # Terminal type
@@ -428,8 +433,7 @@ type
   Terminal* = object
     ed*: SynEdit
     id*: int            ## which terminal this is, since a window may have
-                        ## several. Only the one that started the program
-                        ## running takes its output; see `owner`.
+                        ## several. Each has its own program runner (`exec`).
     hist*: Table[string, CmdHistory]
     ran*: seq[string]   ## commands run since the host last emptied this.
                         ## `Enter` is handled inside `draw`, so without this a
@@ -441,6 +445,8 @@ type
     beforeSuggestionPos: int
     aliases*: seq[(string, string)]
     process: string
+    exec: ptr ExecState ## this terminal's own program runner; nil until the
+                        ## first command, released by `shutdown`
     cwd*: string
     question*: string   ## what the host is waiting to hear, "" when it is not
                         ## waiting for anything. While this is set, a line
@@ -539,12 +545,47 @@ proc emptyCmd(t: var Terminal) =
 # Prompt
 # ---------------------------------------------------------------------------
 
+proc ensureExec(t: var Terminal) =
+  ## Spin up this terminal's program runner on first use. One thread and one
+  ## channel pair per terminal is what lets several terminals run programs at
+  ## the same time.
+  if t.exec == nil:
+    t.exec = create(ExecState)
+    t.exec.requests.open()
+    t.exec.responses.open()
+    createThread(t.exec.thread, execThreadProc, t.exec)
+
+proc shutdown*(t: var Terminal) =
+  ## Stop any running program, join the runner thread and release its
+  ## channels. Safe to call more than once; a later command spins up a fresh
+  ## runner.
+  if t.exec == nil: return
+  t.exec.requests.send(ThreadTask(quit: true))
+  joinThread(t.exec.thread)
+  while t.exec.responses.peek > 0:
+    discard t.exec.responses.recv()
+  t.exec.requests.close()
+  t.exec.responses.close()
+  dealloc(t.exec)
+  t.exec = nil
+  t.processRunning = false
+  t.process.setLen 0
+
 proc insertPrompt*(t: var Terminal) =
   t.ed.appendOutput(t.cwd & ">")
   # A prompt is not a program's output, and redrawing a live tail must never
   # reach back over one. Saying it here rather than at each of the places that
   # write a prompt is what keeps the two from drifting apart.
   t.liveStart = t.ed.len
+
+proc clearScreen*(t: var Terminal) =
+  ## What `cls` does: wipe the output, keep the prompt.
+  t.ed.clear()
+  t.ed.lang = langConsole
+  t.screen = initTermScreen()
+  t.liveStart = 0
+  t.outputStart = -1
+  t.insertPrompt()
 
 # ---------------------------------------------------------------------------
 # Tab completion
@@ -736,7 +777,8 @@ proc runCommand*(t: var Terminal; cmd: var string): TermAction =
   t.hist[t.process].addCmd(cmd)
   t.ran.add cmd
   if t.processRunning:
-    requests.send(ThreadTask(cwd: t.cwd, cmd: cmd, cols: t.cols, rows: t.rows))
+    if t.exec != nil:
+      t.exec.requests.send(ThreadTask(cwd: t.cwd, cmd: cmd, cols: t.cols, rows: t.rows))
     return
 
   var a = ""
@@ -857,9 +899,7 @@ proc runCommand*(t: var Terminal; cmd: var string): TermAction =
     result = TermAction(kind: indexWords, path: t.resolve(b),
                         forget: a == "unindex")
   of "cls":
-    t.ed.clear()
-    t.ed.lang = langConsole
-    t.insertPrompt()
+    t.clearScreen()
   of "cd":
     var b = ""
     i = parseWord(cmd, b, i)
@@ -879,19 +919,11 @@ proc runCommand*(t: var Terminal; cmd: var string): TermAction =
         a.startsWith"https://"):
       openDefaultBrowser(a)
     else:
-      if owner != 0 and owner != t.id:
-        # One thread runs the programs, so one program runs at a time. Said
-        # here rather than queued: a command typed now and answered in five
-        # minutes, when whatever is running finishes, is not what anybody
-        # meant by pressing Enter.
-        t.ed.appendOutput "a program is already running in another terminal\L"
-        t.insertPrompt()
-        return
       t.endOutput()
       t.outputStart = t.ed.len
-      requests.send(ThreadTask(cwd: t.cwd, cmd: cmd,
-                               cols: t.cols, rows: t.rows))
-      owner = t.id
+      t.ensureExec()
+      t.exec.requests.send(ThreadTask(cwd: t.cwd, cmd: cmd,
+                                      cols: t.cols, rows: t.rows))
       t.processRunning = true
       swap(t.process, cmd)
       if t.process notin t.hist:
@@ -966,8 +998,8 @@ proc update*(t: var Terminal): bool =
   ## what it showed. Such a host also has to call this itself, and not leave
   ## it to `draw`: a frame that is never drawn is a frame that never asked.
   result = false
-  if t.processRunning and owner == t.id:
-    if responses.peek > 0:
+  if t.processRunning and t.exec != nil:
+    if t.exec.responses.peek > 0:
       # Everything that has piled up since the last look, not one piece of it.
       # A program printing a megabyte hands it over in four-kilobyte pieces,
       # and one piece per frame is hundreds of frames before the last of it is
@@ -977,8 +1009,8 @@ proc update*(t: var Terminal): bool =
       const MaxPerFrame = 256 * 1024
       var text = ""
       var over = false
-      while responses.peek > 0 and text.len < MaxPerFrame and not over:
-        let piece = responses.recv()
+      while t.exec.responses.peek > 0 and text.len < MaxPerFrame and not over:
+        let piece = t.exec.responses.recv()
         text.add piece.text
         if piece.finished: over = true
       let resp = ThreadReply(text: text, finished: over)
@@ -986,7 +1018,6 @@ proc update*(t: var Terminal): bool =
         t.showOutput(resp.text)
       if resp.finished:
         t.processRunning = false
-        owner = 0
         t.process.setLen 0
         # A program that died in the middle of a color, or halfway through
         # drawing a row, must not leave the next one carrying on from there.
@@ -1001,14 +1032,13 @@ proc update*(t: var Terminal): bool =
       result = true
 
 proc sendBreak*(t: var Terminal) =
-  if t.processRunning:
-    requests.send(ThreadTask(cwd: "", cmd: EndToken))
+  if t.processRunning and t.exec != nil:
+    t.exec.requests.send(ThreadTask(cwd: "", cmd: EndToken))
 
 proc busy*(t: Terminal): bool =
-  ## Is another terminal running something? Then this one cannot start
-  ## anything, and a panel it is asked to close cannot be closed either --
-  ## whoever is running it would have nowhere to say so.
-  owner != 0 and owner != t.id
+  ## Kept for hosts that asked before: every terminal now has its own program
+  ## runner, so one terminal running something never blocks another.
+  false
 
 
 # ---------------------------------------------------------------------------
