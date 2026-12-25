@@ -1,6 +1,7 @@
 ## UI Theme Module
 ## Shared theming and styling for UI components (uirelays version)
 
+import std/math
 import uirelays/screen
 
 type
@@ -53,6 +54,46 @@ const
   Spacing* = 8
   Padding* = 12
 
+proc relativeLuminance(c: Color): float =
+  ## WCAG 2.x relative luminance in sRGB. Alpha is ignored (opaque UI colors).
+  proc lin(v: uint8): float =
+    let s = float(v) / 255.0
+    if s <= 0.04045: s / 12.92 else: pow((s + 0.055) / 1.055, 2.4)
+  result = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+
+proc contrastRatio*(a, b: Color): float =
+  ## WCAG 2.x contrast ratio between two colors (1.0 .. 21.0). Alpha ignored.
+  let la = relativeLuminance(a)
+  let lb = relativeLuminance(b)
+  if la > lb: (la + 0.05) / (lb + 0.05) else: (lb + 0.05) / (la + 0.05)
+
+proc scaleColor(c: Color, factor: float): Color =
+  ## Multiply RGB channels by `factor`, returning an opaque color.
+  proc ch(v: uint8): uint8 =
+    uint8(min(max(int(round(float(v) * factor)), 0), 255))
+  color(ch(c.r), ch(c.g), ch(c.b), 255)
+
+proc selectedRowBackground*(accent: Color, minContrast = 4.6): Color =
+  ## Background for an accent-filled selected row. Keeps `accent` unchanged if
+  ## white text on it already passes; otherwise darkens it until white text
+  ## reaches `minContrast` (WCAG AA for normal text is 4.5:1).
+  let white = color(255, 255, 255, 255)
+  result = accent
+  if contrastRatio(white, result) >= minContrast:
+    return result
+  var factor = 0.99
+  while factor >= 0.0:
+    result = scaleColor(accent, factor)
+    if contrastRatio(white, result) >= minContrast:
+      return result
+    factor -= 0.01
+  result = color(0, 0, 0, 255)
+
+proc selectedRowBadgeBackground*(rowBg: Color): Color =
+  ## Opaque badge fill on a selected row: slightly darker than `rowBg` so white
+  ## badge text keeps >= row contrast (unlike semi-transparent white fills).
+  result = scaleColor(rowBg, 0.82)
+
 # Dark theme (default) -- Zed-inspired
 proc darkTheme*(): Theme =
   Theme(
@@ -62,7 +103,7 @@ proc darkTheme*(): Theme =
       tcSurfaceHover:     color(30,  33,  40,  255),
       tcBorder:           color(35,  38,  47,  255),
       tcText:             color(153, 161, 179, 255),
-      tcTextSecondary:    color(101, 108, 125, 255),
+      tcTextSecondary:    color(139, 147, 167, 255),
       tcTextDisabled:     color(70,  75,  90,  255),
       tcAccent:           color(75,  146, 255, 255),
       tcAccentHover:      color(100, 165, 255, 255),

@@ -8,7 +8,7 @@ colors:
   surfaceHover:     "#1E2128"
   border:           "#23262F"
   text:             "#99A1B3"
-  textSecondary:    "#656C7D"
+  textSecondary:    "#8B93A7"
   textDisabled:     "#464B5A"
   accent:           "#4B92FF"
   accentHover:      "#64A5FF"

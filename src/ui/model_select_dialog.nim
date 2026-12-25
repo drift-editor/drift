@@ -324,12 +324,14 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
   let listW = dialog.bounds.w - ListPadding * 2
   let listH0 = dialog.listH
 
+  let selRowBg = selectedRowBackground(accentC)
+  let selBadgeBg = selectedRowBadgeBackground(selRowBg)
   var y = listY0 - dialog.scrollOffset * ItemHeight
   for i, item in dialog.items:
     if y + ItemHeight > listY0 and y < listY0 + listH0:
       let isSelected = i == dialog.selectedIndex
       let isEnabled = dialog.acpMode or item.kind == msiAuto or dialog.isModelEnabled(item.providerId, item.model)
-      let rowBg = if isSelected: accentC else: bg
+      let rowBg = if isSelected: selRowBg else: bg
       let rowFg = if isSelected:
         color(255, 255, 255, 255)
       elif not isEnabled:
@@ -344,24 +346,24 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
       if dialog.acpMode:
         if item.model == dialog.acpCurrentValue:
           discard renderBadgeRight(dialog.font, "Active", listX + listW - BadgeMargin, y + 4,
-                                   if isSelected: color(255, 255, 255, 60) else: color(accentC.r, accentC.g, accentC.b, 40),
+                                   if isSelected: selBadgeBg else: color(accentC.r, accentC.g, accentC.b, 40),
                                    rowFg)
       elif item.kind == msiModel:
         var badgeRightX = listX + listW - BadgeMargin
         if not isEnabled:
           badgeRightX = renderBadgeRight(dialog.font, "Disabled",
                                          badgeRightX, y + 4,
-                                         if isSelected: color(255, 255, 255, 60) else: color(120, 120, 120, 60),
+                                         if isSelected: selBadgeBg else: color(120, 120, 120, 60),
                                          rowFg) - BadgeSpacing
         if dialog.isHeavyModel(item.providerId, item.model):
           badgeRightX = renderBadgeRight(dialog.font, "Heavy",
                                          badgeRightX, y + 4,
-                                         if isSelected: color(255, 255, 255, 60) else: color(accentC.r, accentC.g, accentC.b, 40),
+                                         if isSelected: selBadgeBg else: color(accentC.r, accentC.g, accentC.b, 40),
                                          rowFg) - BadgeSpacing
         if dialog.isLightModel(item.providerId, item.model):
           discard renderBadgeRight(dialog.font, "Light",
                                    badgeRightX, y + 4,
-                                   if isSelected: color(255, 255, 255, 60) else: color(accentC.r, accentC.g, accentC.b, 40),
+                                   if isSelected: selBadgeBg else: color(accentC.r, accentC.g, accentC.b, 40),
                                    rowFg)
     y += ItemHeight
 

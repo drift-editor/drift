@@ -6,7 +6,7 @@ colors:
   surfaceHover:     "#586E75"
   border:           "#657b83"
   text:             "#839496"
-  textSecondary:    "#586E75"
+  textSecondary:    "#8E9FA1"
   textDisabled:     "#586E75"
   accent:           "#268BD2"
   accentHover:      "#2AA198"
