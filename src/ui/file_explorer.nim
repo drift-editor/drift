@@ -33,13 +33,22 @@ type
     visibleNodesDirty: bool
     hoveredNode*: FileNode
     bounds*: Rect
+    showHiddenFiles*: bool
+    hoveredHiddenToggle: bool
 
 proc expand(node: FileNode, explorer: FileExplorer)  # Forward declaration
 
-proc shouldHideEntry(name: string): bool =
+proc shouldHideEntry(name: string, showHidden: bool): bool =
   let lowerName = name.toLowerAscii()
-  name.startsWith(".") or lowerName.endsWith(".dsym") or
-    lowerName in ["thumbs.db", "desktop.ini"]
+  if lowerName == ".git" or lowerName.endsWith(".dsym") or
+      lowerName in ["thumbs.db", "desktop.ini"]:
+    return true
+  if not showHidden and name.startsWith("."):
+    return true
+  false
+
+proc hiddenToggleRect(bounds: Rect): Rect =
+  rect(bounds.x + bounds.w - 28, bounds.y + 4, 22, 22)
 
 proc loadChildren(node: FileNode, explorer: FileExplorer) =
   if node.nodeType != fntDirectory or node.isLoaded:
@@ -50,7 +59,7 @@ proc loadChildren(node: FileNode, explorer: FileExplorer) =
     var files: seq[string] = @[]
     for kind, path in walkDir(node.path):
       let name = extractFilename(path)
-      if shouldHideEntry(name):
+      if shouldHideEntry(name, explorer.showHiddenFiles):
         continue
       case kind
       of pcDir, pcLinkToDir:
@@ -153,6 +162,12 @@ proc refresh*(explorer: FileExplorer) =
     explorer.rootNode.expand(explorer)
     explorer.visibleNodesDirty = true
 
+proc setShowHiddenFiles*(explorer: FileExplorer, show: bool) =
+  if explorer.showHiddenFiles == show:
+    return
+  explorer.showHiddenFiles = show
+  explorer.refresh()
+
 proc collapseAll*(explorer: FileExplorer) =
   if explorer.rootNode != nil:
     for child in explorer.rootNode.children:
@@ -217,6 +232,10 @@ proc handleMouse*(explorer: FileExplorer, e: Event, bounds: Rect): bool =
       explorer.isFocused = false
       return false
     explorer.isFocused = true
+
+    if e.button == LeftButton and hiddenToggleRect(bounds).contains(point(e.x, e.y)):
+      explorer.setShowHiddenFiles(not explorer.showHiddenFiles)
+      return true
 
     let relativeY = e.y - bounds.y - HEADER_HEIGHT - PADDING + explorer.scrollOffset
     if relativeY < 0:
@@ -293,7 +312,9 @@ proc handleMouse*(explorer: FileExplorer, e: Event, bounds: Rect): bool =
   if e.kind == MouseMoveEvent:
     if not bounds.contains(point(e.x, e.y)):
       explorer.hoveredNode = nil
+      explorer.hoveredHiddenToggle = false
       return false
+    explorer.hoveredHiddenToggle = hiddenToggleRect(bounds).contains(point(e.x, e.y))
     let relativeY = e.y - bounds.y - HEADER_HEIGHT - PADDING + explorer.scrollOffset
     if relativeY >= 0:
       buildVisibleNodes(explorer)
@@ -478,6 +499,15 @@ proc render*(explorer: FileExplorer, bounds: Rect, font: Font) =
   let headerText = if headerPath.len > 0: extractFilename(headerPath) else: "Explorer"
   discard drawText(font, bounds.x + PADDING, bounds.y + 6, headerText,
                    currentTheme.getColor(tcText), color(0, 0, 0, 0))
+
+  # Floating toggle button overlaid on the right side of the project header
+  let toggleRect = hiddenToggleRect(bounds)
+  if explorer.showHiddenFiles or explorer.hoveredHiddenToggle:
+    fillRect(toggleRect, currentTheme.getColor(tcSurfaceHover))
+  let eyeIcon = if explorer.showHiddenFiles: iiEye else: iiEyeClosed
+  drawIcon(eyeIcon, toggleRect.x + (toggleRect.w - ICON_SIZE) div 2,
+           toggleRect.y + (toggleRect.h - ICON_SIZE) div 2,
+           if explorer.showHiddenFiles: 1.0 else: 0.6)
 
   # Content clip
   let contentBounds = rect(bounds.x, bounds.y + HEADER_HEIGHT, bounds.w, bounds.h - HEADER_HEIGHT)

@@ -53,6 +53,8 @@ type
     iiDeviceMobile
     iiInfo
     iiHint
+    iiEye
+    iiEyeClosed
 
 type
   IconBitmap = ref object
@@ -113,6 +115,8 @@ proc iconFileName(id: IconId): string =
   of iiDeviceMobile: "device-mobile.svg"
   of iiInfo: "info.svg"
   of iiHint: "lightbulb.svg"
+  of iiEye: "eye.svg"
+  of iiEyeClosed: "eye-closed.svg"
   of iiNone: ""
 
 proc loadIcons*() =
