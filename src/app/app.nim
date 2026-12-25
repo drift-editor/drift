@@ -1313,6 +1313,11 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       of amkModelError:
         app.pendingAcpModelPicker = false
         discard app.notificationManager.error(resp.error)
+      of amkTurnError:
+        stderr.writeLine("[app] AI turn error: " & resp.error)
+        app.aiPanel.appendText("Error: " & resp.error)
+        app.aiPanel.finalizeMessage()
+        discard app.notificationManager.error("AI: " & resp.error)
       of amkError:
         stderr.writeLine("[app] AI error: " & resp.error)
         app.aiPanel.appendText("Error: " & resp.error)

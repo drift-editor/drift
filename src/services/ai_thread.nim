@@ -34,6 +34,7 @@ type
     amkModelsChanged     ## thread -> UI: full ACP model list (modelOptions, text=current value, configId)
     amkModelChanged      ## thread -> UI: current ACP model changed (text=current value)
     amkModelError        ## thread -> UI: non-fatal model switch failure (error)
+    amkTurnError         ## thread -> UI: prompt turn failed, session still usable (error)
 
   AcpModelOption* = object
     value*: string        ## modelId or config option value
@@ -146,8 +147,11 @@ proc readerProc(args: ReaderThreadArgs) {.thread.} =
 
 proc sendJsonRpc(p: Process, id: int, rpcMethod: string, params: JsonNode): int =
   let msg = %*{"jsonrpc": "2.0", "id": id, "method": rpcMethod, "params": params}
-  p.inputStream.writeLine($msg)
-  p.inputStream.flush()
+  try:
+    p.inputStream.writeLine($msg)
+    p.inputStream.flush()
+  except CatchableError as e:
+    stderr.writeLine("[ai-thread] failed to send " & rpcMethod & ": " & e.msg)
   return id + 1
 
 proc sendJsonRpcNotification(p: Process, rpcMethod: string, params: JsonNode) =
@@ -490,6 +494,18 @@ proc isTransientAcpError*(msg: string): bool =
   "internal service failure" in m or "temporarily unavailable" in m or
   "connection refused" in m or "econnrefused" in m or "timeout" in m
 
+proc parseAcpSteeringSupported*(initResult: JsonNode): bool =
+  ## Whether the ACP agent advertised `_meta.steering.supported` at initialize.
+  if initResult.isNil or initResult.kind != JObject:
+    return false
+  let meta = initResult{"_meta"}
+  if meta.isNil or meta.kind != JObject:
+    return false
+  let steering = meta{"steering"}
+  if steering.isNil or steering.kind != JObject:
+    return false
+  result = steering{"supported"}.getBool(false)
+
 proc appendConfigOptionEntries(items: JsonNode, options: var seq[AcpModelOption]) =
   if items.isNil or items.kind != JArray:
     return
@@ -597,19 +613,6 @@ proc createAcpSession(p: Process; readerChan: SPSChannel[string];
   if result.error.len == 0:
     result.error = "ACP session creation failed after " & $attempts & " attempts"
 
-proc drainStaleChunks(readerChan: SPSChannel[string]) =
-  var staleData: string
-  while channel_spsc.tryReceive(readerChan, staleData):
-    discard
-
-proc cancelCurrentTurn(p: Process, sessionId: string, pendingTurnId: var int,
-                       cancelled: var bool, readerChan: SPSChannel[string]) =
-  if pendingTurnId >= 0 and sessionId.len > 0:
-    sendJsonRpcNotification(p, "session/cancel", %*{ "sessionId": sessionId, "id": pendingTurnId })
-  cancelled = true
-  pendingTurnId = -1
-  drainStaleChunks(readerChan)
-
 proc acpContentText(node: JsonNode): string =
   ## ACP content can be a plain string or a ContentBlock object
   ## ({"type":"text","text":"..."}); support both shapes.
@@ -639,7 +642,7 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
     if j["id"].getInt() == pendingTurnId:
       pendingTurnId = -1
       if not cancelled:
-        t.sendResponse(AIMessage(kind: amkError, error: j["error"]["message"].getStr()))
+        t.sendResponse(AIMessage(kind: amkTurnError, error: j["error"]["message"].getStr()))
   elif j.hasKey("method") and j.hasKey("id"):
     t.handleAgentRequest(p, j)
   elif j.hasKey("method") and not j.hasKey("id"):
@@ -675,6 +678,58 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
           t.sendResponse(AIMessage(kind: amkModelChanged, text: modelId))
       else:
         discard
+
+proc cancelAndDrainTurn(t: AIThread, p: Process,
+                        readerChan: SPSChannel[string],
+                        lineBuffer: var string,
+                        sessionId: var string,
+                        sessionDone: var bool,
+                        pendingTurnId: var int,
+                        cancelled: var bool) =
+  ## Cancel the active prompt and wait until its session/prompt request resolves.
+  ## ACP agents (notably OpenCode) reject a new prompt until the cancelled turn
+  ## has terminated. Reads through `lineBuffer` so partial JSON lines and agent
+  ## requests are never discarded mid-frame.
+  if pendingTurnId < 0 or sessionId.len == 0:
+    pendingTurnId = -1
+    cancelled = false
+    return
+  let oldTurnId = pendingTurnId
+  sendJsonRpcNotification(p, "session/cancel", %*{"sessionId": sessionId})
+  var done = false
+  var waitedMs = 0
+  const CancelTimeoutMs = 5000
+  while not done and waitedMs < CancelTimeoutMs:
+    drainReader(readerChan, lineBuffer):
+      if j.hasKey("id") and j["id"].kind == JInt and j["id"].getInt() == oldTurnId and
+         (j.hasKey("result") or j.hasKey("error")):
+        done = true
+      elif j.hasKey("method") and j.hasKey("id"):
+        if j["method"].getStr() == "session/request_permission":
+          # Never auto-approve new tool executions while cancelling the turn.
+          sendJsonRpcResponse(p, j["id"].getInt(),
+            %*{"outcome": {"outcome": "cancelled"}})
+        else:
+          t.handleAgentRequest(p, j)
+      elif j.hasKey("method") and j["method"].getStr() == "session/update":
+        # Late chunks from the cancelled turn are dropped so they cannot bleed
+        # into the next turn; forward non-stream model/config updates.
+        let update = j["params"]{"update"}
+        let updateType = if update != nil and update.kind == JObject:
+            update{"sessionUpdate"}.getStr("")
+          else: ""
+        if updateType == "config_option_update" or updateType == "current_model_update":
+          handleAgentJson(t, p, j, sessionId, sessionDone, pendingTurnId, cancelled)
+      elif j.hasKey("id"):
+        handleAgentJson(t, p, j, sessionId, sessionDone, pendingTurnId, cancelled)
+    if done:
+      break
+    if t.shuttingDown.load(moAcquire) or peekExitCode(p) != -1:
+      break
+    sleep(5)
+    waitedMs += 5
+  pendingTurnId = -1
+  cancelled = false
 
 proc emitModelsFromSessionResult(t: AIThread, payload: JsonNode): string =
   ## Publish ACP model state carried by a session/new result. Returns the
@@ -1692,10 +1747,12 @@ proc aiThreadProc(t: AIThread) {.thread.} =
   })
 
   var initDone = false
+  var steeringSupported = false
   while not initDone:
     drainReader(readerChan, lineBuffer):
       if j.hasKey("result") and j.hasKey("id"):
         initDone = true
+        steeringSupported = parseAcpSteeringSupported(j["result"])
         t.isReady.store(true, moRelease)
         t.sendResponse(AIMessage(kind: amkReady))
       elif j.hasKey("error") and j.hasKey("id"):
@@ -1724,17 +1781,42 @@ proc aiThreadProc(t: AIThread) {.thread.} =
     if channel_spsc.tryReceive(t.reqChan, reqMsg):
       case reqMsg.kind
       of amkSendMessage:
-        if pendingTurnId >= 0:
-          cancelCurrentTurn(p, sessionId, pendingTurnId, cancelled, readerChan)
-        drainStaleChunks(readerChan)
-        let reqId = nextId
-        nextId = sendJsonRpc(p, nextId, "session/prompt", %*{
-          "sessionId": sessionId,
-          "prompt": [{"type": "text", "text": reqMsg.text}]
-        })
-        pendingTurnId = reqId
-        cancelled = false
+        var steered = false
+        if steeringSupported and pendingTurnId >= 0:
+          # Inject into the running turn via ACP steering extension. Original
+          # session/prompt keeps pendingTurnId and completes when the combined
+          # turn finishes.
+          let sr = callAcpRpc(t, p, readerChan, lineBuffer, nextId,
+            sessionId, sessionDone, pendingTurnId, cancelled,
+            "_session/steering",
+            %*{"sessionId": sessionId,
+               "prompt": [{"type": "text", "text": reqMsg.text}]},
+            timeoutSec = 5.0)
+          if sr.error.len == 0 and sr.result != nil and sr.result.kind == JObject:
+            let outcome = sr.result{"outcome"}.getStr("")
+            if outcome == "injected":
+              steered = true
+            elif outcome == "promptRequired":
+              # Agent reports no running turn; start a normal prompt below.
+              pendingTurnId = -1
+              cancelled = false
+          elif sr.error.toLowerAscii().contains("method not found"):
+            steeringSupported = false
+        if not steered:
+          if pendingTurnId >= 0:
+            cancelAndDrainTurn(t, p, readerChan, lineBuffer, sessionId, sessionDone,
+                               pendingTurnId, cancelled)
+          let reqId = nextId
+          nextId = sendJsonRpc(p, nextId, "session/prompt", %*{
+            "sessionId": sessionId,
+            "prompt": [{"type": "text", "text": reqMsg.text}]
+          })
+          pendingTurnId = reqId
+          cancelled = false
       of amkNewSession, amkClearSession:
+        if pendingTurnId >= 0:
+          cancelAndDrainTurn(t, p, readerChan, lineBuffer, sessionId, sessionDone,
+                             pendingTurnId, cancelled)
         let fresh = createAcpSession(p, readerChan, lineBuffer, nextId,
                                      t.workspaceRoot)
         if fresh.error.len > 0:
@@ -1758,7 +1840,9 @@ proc aiThreadProc(t: AIThread) {.thread.} =
           t.sendResponse(AIMessage(kind: amkModelError,
             error: "Failed to switch model: " & switched.error))
       of amkCancel:
-        cancelCurrentTurn(p, sessionId, pendingTurnId, cancelled, readerChan)
+        cancelAndDrainTurn(t, p, readerChan, lineBuffer, sessionId, sessionDone,
+                           pendingTurnId, cancelled)
+        t.sendResponse(AIMessage(kind: amkCancel))
       of amkShutdown:
         shutdownAIProcess(p, readerChan, readerThread)
         return

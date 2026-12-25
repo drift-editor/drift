@@ -159,6 +159,14 @@ assertEq(fromModels.found and fromModels.currentValue == "auto" and
          fromModels.options.len == 2 and fromModels.options[1].value == "gemini-3.8-flash", true,
          "session models block parsed")
 
+assertEq(parseAcpSteeringSupported(%*{"_meta": {"steering": {"supported": true}}}), true,
+         "steering capability parsed from initialize _meta")
+assertEq(parseAcpSteeringSupported(%*{"_meta": {"steering": {"supported": false}}}), false,
+         "explicit steering supported false honored")
+assertEq(parseAcpSteeringSupported(%*{"protocolVersion": 1}), false,
+         "missing steering _meta defaults to false")
+assertEq(parseAcpSteeringSupported(nil), false, "nil initialize result safe")
+
 # --- Kimi config.toml model detection ---
 let kimiToml = """
 default_model = "kimi-code/k3.2-flash"
