@@ -332,7 +332,7 @@ type
 proc indexable(path: string): bool =
   ## Source, not prose: a word out of a paragraph of English is noise in a
   ## listing of identifiers.
-  let lang = fileExtToLanguage(path.splitFile.ext.toLowerAscii)
+  let lang = filePathToLanguage(path)
   result = lang != langNone and lang != langMarkdown
 
 proc collectFiles(root: string; dest: var seq[string]): bool =

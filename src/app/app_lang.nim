@@ -16,6 +16,7 @@ proc langToString(lang: SourceLanguage): string =
   of langMarkdown: "Markdown"
   of langBash: "Bash"
   of langJson: "JSON"
+  of langDockerfile: "Dockerfile"
   of langNone: "Plain Text"
 
 

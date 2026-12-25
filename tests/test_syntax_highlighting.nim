@@ -240,6 +240,87 @@ block:
   expect(ed, md, "json", TokenClass.MarkdownLanguage, start = md.find("```"))
   expect(ed, md, "\"a\"", TokenClass.Key)
 
+echo "Dockerfile tokens:"
+
+block:
+  let text = "# syntax=docker/dockerfile:1\n" &
+             "# build stage\n" &
+             "  FROM node:20-alpine AS build\n" &
+             "WORKDIR /app\n" &
+             "ENV NODE_ENV=production GREETING=\"hello $USER\"\n" &
+             "ARG VERSION=${BUILD_VERSION:-1.0}\n" &
+             "COPY --chown=app:app --from=build /src /dst\n" &
+             "RUN echo 'hi' && echo \"$NODE_ENV\" # tail\n" &
+             "CMD [\"node\", \"server.js\"]\n" &
+             "HEALTHCHECK --interval=30s CMD curl -f http://localhost\n" &
+             "EXPOSE 8080\n" &
+             "STOPSIGNAL SIGTERM\n"
+  let ed = highlighted(langDockerfile, text)
+  expect(ed, text, "# syntax=docker/dockerfile:1", TokenClass.Directive)
+  expect(ed, text, "# build stage", TokenClass.Comment)
+  expect(ed, text, "FROM", TokenClass.Keyword)
+  expect(ed, text, "AS", TokenClass.Keyword)
+  expect(ed, text, "node", TokenClass.None)
+  expect(ed, text, "20", TokenClass.DecNumber)
+  expect(ed, text, "WORKDIR", TokenClass.Keyword)
+  expect(ed, text, "ENV", TokenClass.Keyword)
+  expect(ed, text, "NODE_ENV", TokenClass.Key, start = text.find("ENV") + 4)
+  expect(ed, text, "GREETING", TokenClass.Key)
+  expect(ed, text, "\"hello ", TokenClass.StringLit)
+  expect(ed, text, "$USER", TokenClass.Reference)
+  expect(ed, text, "ARG", TokenClass.Keyword)
+  expect(ed, text, "VERSION", TokenClass.Key)
+  expect(ed, text, "${BUILD_VERSION:-1.0}", TokenClass.Reference)
+  expect(ed, text, "COPY", TokenClass.Keyword)
+  expect(ed, text, "--chown", TokenClass.Key)
+  expect(ed, text, "--from", TokenClass.Key)
+  expect(ed, text, "RUN", TokenClass.Keyword)
+  expect(ed, text, "'hi'", TokenClass.RawData)
+  expect(ed, text, "\"", TokenClass.StringLit, start = text.find("&&"))
+  expect(ed, text, "$NODE_ENV", TokenClass.Reference)
+  expect(ed, text, "# tail", TokenClass.None)
+  expect(ed, text, "CMD", TokenClass.Keyword)
+  expect(ed, text, "[", TokenClass.Punctuation)
+  expect(ed, text, "\"node\"", TokenClass.StringLit)
+  expect(ed, text, ",", TokenClass.Punctuation)
+  expect(ed, text, "HEALTHCHECK", TokenClass.Keyword)
+  expect(ed, text, "--interval", TokenClass.Key)
+  expect(ed, text, "30", TokenClass.DecNumber)
+  expect(ed, text, "CMD", TokenClass.Keyword, start = text.find("HEALTHCHECK") + 12)
+  expect(ed, text, "EXPOSE", TokenClass.Keyword)
+  expect(ed, text, "8080", TokenClass.DecNumber)
+  expect(ed, text, "STOPSIGNAL", TokenClass.Keyword)
+
+block:
+  # Lowercase instructions, AS outside FROM, and mid-line '#' handling.
+  let text = "from alpine as builder\nrun echo as as#tag $HOME\n"
+  let ed = highlighted(langDockerfile, text)
+  expect(ed, text, "from", TokenClass.Keyword)
+  expect(ed, text, "as", TokenClass.Keyword)
+  expect(ed, text, "run", TokenClass.Keyword)
+  expect(ed, text, "as", TokenClass.None, start = text.find("echo") + 5)
+  expect(ed, text, "#", TokenClass.None, start = text.find("as#"))
+  expect(ed, text, "$HOME", TokenClass.Reference)
+
+block:
+  # Multi-line string state survives the newline cell.
+  let text = "ENV MSG=\"line1\nline2\" RAW='one\ntwo'\n"
+  let ed = highlighted(langDockerfile, text)
+  expect(ed, text, "ENV", TokenClass.Keyword)
+  expect(ed, text, "MSG", TokenClass.Key)
+  expect(ed, text, "line1", TokenClass.StringLit)
+  expect(ed, text, "line2", TokenClass.StringLit)
+  expect(ed, text, "RAW", TokenClass.Key)
+  expect(ed, text, "one", TokenClass.RawData)
+  expect(ed, text, "two", TokenClass.RawData)
+
+block:
+  let md = "```dockerfile\nFROM alpine\nRUN echo hi\n```\n"
+  let ed = highlighted(langMarkdown, md)
+  expect(ed, md, "dockerfile", TokenClass.MarkdownLanguage, start = md.find("```"))
+  expect(ed, md, "FROM", TokenClass.Keyword)
+  expect(ed, md, "RUN", TokenClass.Keyword)
+
 echo "XML/HTML and Markdown tokens:"
 
 block:
@@ -310,6 +391,18 @@ block:
   check("xhtml is XML", fileExtToLanguage(".xhtml") == langXml)
   check("fence plist maps to XML", strToLanguage("plist") == langXml)
   check("unknown stays plain", fileExtToLanguage(".zzz") == langNone)
+  check("dockerfile extension", fileExtToLanguage(".DOCKERFILE") == langDockerfile)
+  check("fence dockerfile maps to Dockerfile", strToLanguage("dockerfile") == langDockerfile)
+  check("fence docker maps to Dockerfile", strToLanguage("docker") == langDockerfile)
+  check("bare Dockerfile path", filePathToLanguage("Dockerfile") == langDockerfile)
+  check("full Dockerfile path", filePathToLanguage("/repo/sub/Dockerfile") == langDockerfile)
+  check("Windows Dockerfile path", filePathToLanguage("C:\\repo\\Dockerfile.dev") == langDockerfile)
+  check("suffixed Dockerfile path", filePathToLanguage("Dockerfile.prod") == langDockerfile)
+  check("prefixed dockerfile path", filePathToLanguage("api.dockerfile") == langDockerfile)
+  check("lowercase dockerfile", filePathToLanguage("dockerfile") == langDockerfile)
+  check("Containerfile path", filePathToLanguage("Containerfile") == langDockerfile)
+  check("plain script path via filePathToLanguage", filePathToLanguage("bin/run.sh") == langBash)
+  check("non-Dockerfile name stays plain", filePathToLanguage("notes.txt") == langNone)
 
 echo "Theme token colors:"
 

@@ -69,7 +69,7 @@ type
   SourceLanguage* = enum
     langNone, langNim, langCpp, langCsharp, langC, langJava, langJs,
     langXml, langHtml, langConsole, langPython, langRust, langMarkdown,
-    langBash, langJson
+    langBash, langJson, langDockerfile
 
   RenderFlag* = enum
     rfMarkdownImages,   ## Render Markdown image lines: ![alt](path)
@@ -109,7 +109,8 @@ const
     langRust: {'(', '[', '{'},
     langMarkdown: {},
     langBash: {},
-    langJson: {'(', '[', '{'}]
+    langJson: {'(', '[', '{'},
+    langDockerfile: {}]
 
 proc fileExtToLanguage*(ext: string): SourceLanguage =
   case ext.toLowerAscii()
@@ -126,7 +127,23 @@ proc fileExtToLanguage*(ext: string): SourceLanguage =
   of ".md", ".markdown": langMarkdown
   of ".sh", ".bash", ".zsh", ".ksh": langBash
   of ".json", ".jsonc", ".json5": langJson
+  of ".dockerfile", ".containerfile": langDockerfile
   else: langNone
+
+proc filePathToLanguage*(path: string): SourceLanguage =
+  ## Language for a file path, also matching extensionless names like
+  ## `Dockerfile` and variant names like `Dockerfile.dev`.
+  var baseStart = 0
+  for i in 0 ..< path.len:
+    if path[i] in {'/', '\\'}: baseStart = i + 1
+  let name = path[baseStart ..< path.len].toLowerAscii()
+  if name == "dockerfile" or name.startsWith("dockerfile.") or
+     name.endsWith(".dockerfile") or
+     name == "containerfile" or name.startsWith("containerfile.") or
+     name.endsWith(".containerfile"):
+    return langDockerfile
+  let dot = name.rfind('.')
+  fileExtToLanguage(if dot >= 0: name[dot ..< name.len] else: "")
 
 # ---------------------------------------------------------------------------
 # Gap buffer types
@@ -1305,6 +1322,176 @@ proc jsonNextToken(g: var GeneralTokenizer) =
   g.length = pos - g.pos
   g.pos = pos
 
+const dockerInstructions = [
+  "add", "arg", "cmd", "copy", "entrypoint", "env", "expose", "from",
+  "healthcheck", "label", "maintainer", "onbuild", "run", "shell",
+  "stopsignal", "user", "volume", "workdir"]
+
+proc dockerVarEnd(g: var GeneralTokenizer; pos: int): int =
+  ## End offset (exclusive) of `$name` or `${...}` at `pos`, or `pos` when
+  ## the `$` does not start a variable on this line.
+  if g.buf[pos] != '$' or pos + 1 >= g.buf.len: return pos
+  let n = g.buf[pos + 1]
+  if n == '{':
+    var k = pos + 2
+    var depth = 1
+    while k < g.buf.len and g.buf[k] != '\L' and depth > 0:
+      if g.buf[k] == '{': inc depth
+      elif g.buf[k] == '}': dec depth
+      inc k
+    return (if depth == 0: k else: pos)
+  elif n in {'a'..'z', 'A'..'Z', '_'}:
+    var k = pos + 1
+    while k < g.buf.len and g.buf[k] in {'a'..'z', 'A'..'Z', '0'..'9', '_'}: inc k
+    return k
+  result = pos
+
+proc dockerAtLineHead(g: var GeneralTokenizer; pos: int): bool =
+  var p = pos - 1
+  while p >= 0 and g.buf[p] in {' ', '\t'}: dec p
+  result = p < 0 or g.buf[p] == '\L'
+
+proc dockerLineFirstWord(g: var GeneralTokenizer; pos: int): string =
+  var ls = pos
+  while ls > 0 and g.buf[ls - 1] != '\L': dec ls
+  while ls < g.buf.len and g.buf[ls] in {' ', '\t'}: inc ls
+  var e = ls
+  while e < g.buf.len and g.buf[e] in {'a'..'z', 'A'..'Z'}: inc e
+  for i in ls ..< e: result.add toLowerAscii(g.buf[i])
+
+proc isDockerParserDirective(buf: ptr SynEdit; hashPos: int): bool =
+  var s = hashPos + 1
+  while s < buf.len and buf[s] in {' ', '\t'}: inc s
+  var e = s
+  while e < buf.len and buf[e] != '\L': inc e
+  var line = "#"
+  for i in s ..< e: line.add toLowerAscii(buf[i])
+  line.startsWith("#syntax=") or line.startsWith("#escape=") or
+    line.startsWith("#check=")
+
+proc dockerNextToken(g: var GeneralTokenizer) =
+  var pos = g.pos
+  g.start = g.pos
+
+  template finish(tc: TokenClass) =
+    g.kind = tc
+    g.length = pos - g.pos
+    g.pos = pos
+
+  # The newline cell carries the cross-line string state (`initialState` is
+  # read from it on the next line), so it is always styled with `g.state`.
+  if g.buf[pos] == '\L':
+    inc pos
+    g.kind = g.state
+    g.length = pos - g.pos
+    g.pos = pos
+    return
+
+  if g.state == TokenClass.StringLit or g.state == TokenClass.RawData:
+    let quote = if g.state == TokenClass.StringLit: '"' else: '\''
+    let strKind = g.state
+    if g.buf[pos] == quote:
+      inc pos
+      g.state = TokenClass.None
+      finish(strKind)
+      return
+    if quote == '"' and g.buf[pos] == '\\':
+      inc pos
+      if pos < g.buf.len and g.buf[pos] != '\L': inc pos
+      finish(TokenClass.EscapeSequence)
+      return
+    if quote == '"' and g.buf[pos] == '$':
+      let vend = dockerVarEnd(g, pos)
+      if vend > pos:
+        pos = vend
+        finish(TokenClass.Reference)
+        return
+    while pos < g.buf.len and g.buf[pos] != quote and g.buf[pos] != '\L' and
+          not (quote == '"' and (g.buf[pos] == '\\' or
+               (g.buf[pos] == '$' and dockerVarEnd(g, pos) > pos))):
+      inc pos
+    finish(strKind)
+    return
+
+  g.state = TokenClass.None
+  case g.buf[pos]
+  of ' ', '\t', '\r':
+    while pos < g.buf.len and g.buf[pos] in {' ', '\t', '\r'}: inc pos
+    finish(TokenClass.Whitespace)
+  of '#':
+    if dockerAtLineHead(g, pos):
+      while pos < g.buf.len and g.buf[pos] != '\L': inc pos
+      finish(if isDockerParserDirective(g.buf, g.start):
+               TokenClass.Directive
+             else:
+               TokenClass.Comment)
+    else:
+      inc pos
+      finish(TokenClass.None)
+  of '"', '\'':
+    let quote = g.buf[pos]
+    let strKind = if quote == '"': TokenClass.StringLit else: TokenClass.RawData
+    inc pos
+    g.state = strKind
+    while pos < g.buf.len and g.buf[pos] != quote and g.buf[pos] != '\L' and
+          not (quote == '"' and (g.buf[pos] == '\\' or
+               (g.buf[pos] == '$' and dockerVarEnd(g, pos) > pos))):
+      inc pos
+    if pos < g.buf.len and g.buf[pos] == quote:
+      inc pos
+      g.state = TokenClass.None
+    finish(strKind)
+  of '$':
+    let vend = dockerVarEnd(g, pos)
+    if vend > pos:
+      pos = vend
+      finish(TokenClass.Reference)
+    else:
+      inc pos
+      finish(TokenClass.Operator)
+  of '-':
+    if pos + 1 < g.buf.len and g.buf[pos + 1] == '-':
+      inc pos, 2
+      while pos < g.buf.len and g.buf[pos] notin
+          {' ', '\t', '\r', '\L', '=', '"', '\''}: inc pos
+      finish(TokenClass.Key)
+    else:
+      inc pos
+      finish(TokenClass.Operator)
+  of 'a'..'z', 'A'..'Z', '_':
+    while pos < g.buf.len and g.buf[pos] in
+        {'a'..'z', 'A'..'Z', '0'..'9', '_', '.', '-'}: inc pos
+    if pos < g.buf.len and g.buf[pos] == '=':
+      finish(TokenClass.Key)
+      return
+    var word = ""
+    for i in g.start ..< pos: word.add toLowerAscii(g.buf[i])
+    let firstWord = dockerLineFirstWord(g, pos)
+    if dockerAtLineHead(g, g.start) and word in dockerInstructions:
+      finish(TokenClass.Keyword)
+    elif word == "as" and firstWord == "from":
+      finish(TokenClass.Keyword)
+    elif (word == "cmd" or word == "none") and firstWord == "healthcheck":
+      finish(TokenClass.Keyword)
+    else:
+      finish(TokenClass.None)
+  of '0'..'9':
+    while pos < g.buf.len and g.buf[pos] in {'0'..'9'}: inc pos
+    finish(TokenClass.DecNumber)
+  of '\\':
+    inc pos
+    if pos < g.buf.len and g.buf[pos] != '\L': inc pos
+    finish(TokenClass.EscapeSequence)
+  of '=', '|', '&':
+    inc pos
+    finish(TokenClass.Operator)
+  of '[', ']', '{', '}', ',', ':':
+    inc pos
+    finish(TokenClass.Punctuation)
+  else:
+    inc pos
+    finish(TokenClass.None)
+
 proc rustNextToken(g: var GeneralTokenizer) =
   const
     hexChars = {'0'..'9', 'A'..'F', 'a'..'f'}
@@ -1597,6 +1784,7 @@ proc getNextToken(g: var GeneralTokenizer; lang: SourceLanguage) =
   of langRust: rustNextToken(g)
   of langBash: bashNextToken(g)
   of langJson: jsonNextToken(g)
+  of langDockerfile: dockerNextToken(g)
   of langXml, langHtml:
     markupNextToken(g)
   of langMarkdown:
@@ -1620,6 +1808,7 @@ proc strToLanguage*(s: string): SourceLanguage =
   of "md", "markdown": langMarkdown
   of "bash", "sh", "shell", "zsh", "ksh": langBash
   of "json", "jsonc", "json5": langJson
+  of "dockerfile", "docker", "containerfile": langDockerfile
   else: langNone
 
 proc styleMarkdownLink(s: var SynEdit; lineEnd: int; i: var int): bool =
@@ -3159,7 +3348,7 @@ proc toggleComment*(s: var SynEdit) =
   let prefix = case s.lang
     of langNim: "# "
     of langC, langCpp, langCsharp, langJs, langJava, langRust, langJson: "// "
-    of langPython, langBash: "# "
+    of langPython, langBash, langDockerfile: "# "
     else: "# "
   let lineStart = s.getLineOffset(s.currentLine.int)
   # check if line already starts with the comment prefix

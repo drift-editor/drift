@@ -1,6 +1,5 @@
 ## Diff View — Side-by-side diff viewer with dual SynEdit panes
 
-import std/os
 import uirelays
 import uirelays/screen
 import uirelays/input
@@ -21,7 +20,7 @@ proc diffReplaceBg(): Color =
   color(c.r, c.g, c.b, 35)
 
 proc applySyntaxFromPath(ed: var SynEdit; path: string) =
-  ed.setLanguage(fileExtToLanguage(path.splitFile.ext))
+  ed.setLanguage(filePathToLanguage(path))
 
 type
   DiffView* = ref object

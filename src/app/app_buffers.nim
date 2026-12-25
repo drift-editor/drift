@@ -264,7 +264,7 @@ proc openBuffer(app: App, path: string): int =
 
   var ed = createSynEdit(app.font, app.editorTheme())
   ed.showLineNumbers = app.config.showLineNumbers
-  ed.lang = fileExtToLanguage(path.splitFile.ext)
+  ed.lang = filePathToLanguage(path)
   ed.tabSize = app.config.tabSize
   ed.smartIndent = app.config.autoIndent
   ed.indentHook = driftIndentHook
@@ -330,6 +330,7 @@ proc saveAsDialog*(app: App) =
     return
   app.buffers[app.currentBuffer].documentId = app.buffers[app.currentBuffer].id
   app.buffers[app.currentBuffer].path = path
+  app.buffers[app.currentBuffer].ed.setLanguage(filePathToLanguage(path))
   discard app.notificationManager.success("Saved " & path.extractFilename)
   app.markGitPanelDirty()
   app.lastDiffLines[app.currentBuffer] = getDiffLines(path)
