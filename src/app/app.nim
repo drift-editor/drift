@@ -15,6 +15,7 @@ import ../core/config as cfg
 import ../core/search_history
 import ../core/debug_types
 import ../core/recent_files
+import ../core/navigation_history
 import ../core/keybindings as kb
 import ../editor/[marker_manager, color_highlight, git_diff, sticky_scroll, auto_close, indent, pane_tree, word_index]
 import ../utils/text
@@ -115,6 +116,12 @@ type
     fileWatcher: FileWatcher
     tooltip: Tooltip
     locationPicker: LocationPicker
+
+    # Cross-file navigation history (#39)
+    navHistory: NavigationHistory
+    navRestoring: bool
+    navLastPoll: NavLocation
+    navHasPoll: bool
 
     # Debounced Git panel refresh (watcher/save/focus invalidation)
     gitPanelDirty: bool
@@ -307,6 +314,20 @@ proc renderTitleBarButtons(app: App) =
       else: iiNone
     drawIcon(iconId, bx + (TitleBarButtonWidth - 16) div 2, (TopBarHeight - 16) div 2)
 
+  # Navigation back/forward (#39): divider + two buttons after the switchers.
+  let navStartX = TitleBarButtonWidth * TitleBarButtonCount
+  fillRect(rect(navStartX + 4, 6, 1, TopBarHeight - 12), currentTheme.getColor(tcBorder))
+  let navIcons = [iiArrowLeft, iiArrowRight]
+  for i, iconId in navIcons:
+    let bx = navStartX + 8 + i * TitleBarButtonWidth
+    let bounds = rect(bx, 0, TitleBarButtonWidth, TopBarHeight)
+    let enabled = app.navHistory != nil and
+      (if i == 0: app.navHistory.canBack else: app.navHistory.canForward)
+    if enabled and bounds.contains(point(app.mouseX, app.mouseY)):
+      fillRect(bounds, color(255, 255, 255, 20))
+    let alpha = if enabled: 1.0 else: 0.35
+    drawIcon(iconId, bx + (TitleBarButtonWidth - 16) div 2, (TopBarHeight - 16) div 2, alpha)
+
   let actionIcons = [iiSplitHorizontal, iiSplitVertical]
   for i, iconId in actionIcons:
     let bx = app.width - (EditorActionButtonCount - i) * TitleBarButtonWidth
@@ -476,6 +497,7 @@ proc clearPendingHover(app: App) =
 include app_lang
 include app_status
 include app_buffers
+include app_navigation
 include app_panes
 include app_md_preview
 include app_lsp
@@ -564,6 +586,7 @@ proc init*(app: App) =
   # Load theme from config
   setTheme(loadThemeByName(app.config.theme))
   app.words = WordIndex()
+  app.navHistory = newNavigationHistory()
   app.comp = initCompletion(app.font)
   app.comp.theme = app.editorTheme()
 
@@ -597,7 +620,7 @@ proc init*(app: App) =
       discard app.notificationManager.error("Cannot open file: " & path.extractFilename)
     else:
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-        app.buffers[app.currentBuffer].ed.gotoLine(line, col)  ## col is 0-based from LSP
+        app.gotoLineNav(app.currentBuffer, line, col)  ## col is 0-based from LSP
 
   # Debug panel
   app.debugPanel = newDebugPanel()
@@ -605,7 +628,7 @@ proc init*(app: App) =
     if path.len == 0: return
     let idx = app.openBuffer(path)
     if idx >= 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-      app.buffers[app.currentBuffer].ed.gotoLine(line, col)
+      app.gotoLineNav(app.currentBuffer, line, col)
   app.debugPanel.onVariablesRequest = proc(variablesReference: int) =
     if app.dapThread != nil and app.dapThread.isReady.load(moAcquire):
       app.dapThread.requestVariables(variablesReference)
@@ -649,13 +672,13 @@ proc init*(app: App) =
     if path.len == 0: return
     let idx = app.openBuffer(path)
     if idx >= 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-      app.buffers[app.currentBuffer].ed.gotoLine(line, col)
+      app.gotoLineNav(app.currentBuffer, line, col)
 
   # Outline sidebar
   app.outlinePanel = newOutlinePanel()
   app.outlinePanel.onJump = proc(line, col: int) =
     if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-      app.buffers[app.currentBuffer].ed.gotoLine(line + 1, col)
+      app.gotoLineNav(app.currentBuffer, line + 1, col)
   app.outlinePanel.onRefresh = proc() =
     app.requestOutlineSymbolsNow()
 
@@ -679,7 +702,7 @@ proc init*(app: App) =
     if fileExists(path):
       discard app.openBuffer(path)
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-        app.buffers[app.currentBuffer].ed.gotoLine(line, col)
+        app.gotoLineNav(app.currentBuffer, line, col)
   app.searchPanel.onCollectUnsaved = proc(): seq[tuple[path: string, text: string]] =
     result = @[]
     for b in app.buffers:
@@ -767,7 +790,7 @@ proc init*(app: App) =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         let line = loc.range.start.line
         let col = loc.range.start.character
-        app.buffers[app.currentBuffer].ed.gotoLine(line, col)
+        app.gotoLineNav(app.currentBuffer, line, col)
 
   # Command palette (registered in app_palette.nim)
   registerPaletteCommands(app)
@@ -834,8 +857,7 @@ proc setStartupPosition*(app: App; line, col: int) =
   ## Move the current editor to a 1-based line/column after opening a file.
   if line < 1 or app.currentBuffer < 0 or app.currentBuffer >= app.buffers.len:
     return
-  let ed = addr app.buffers[app.currentBuffer].ed
-  ed[].gotoLine(line, max(col - 1, 0))
+  app.gotoLineNav(app.currentBuffer, line, max(col - 1, 0))
   app.updateStatus()
 
 proc openFolder*(app: App, path: string) =
@@ -1046,6 +1068,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     let statusBounds = layout.status
     let termHeaderBounds = layout.termHeader
     let termContentBounds = rect(termBounds.x, termBounds.y + TerminalHeaderHeight, termBounds.w, max(0, termBounds.h - TerminalHeaderHeight))
+
+    app.pollNavigationHistory()
 
     # Drawing
     # Background

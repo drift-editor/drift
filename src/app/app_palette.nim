@@ -215,7 +215,7 @@ template registerPaletteCommands*(app: untyped): untyped =
         let info = app.closedTabs.pop()
         let idx = app.openBuffer(info.path)
         if idx >= 0 and idx < app.buffers.len:
-          app.buffers[idx].ed.gotoLine(info.line + 1, info.col))
+          app.gotoLineNav(idx, info.line + 1, info.col))
   app.commandPalette.registerCommand("file.newNamed", "New File Named...", "Create a new file with a given name", ccFile, "",
     proc() =
       app.inputDialog.title = "New File"
@@ -283,7 +283,7 @@ template registerPaletteCommands*(app: untyped): untyped =
           if confirmed and text.len > 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
             try:
               let lineNum = parseInt(text)
-              app.buffers[app.currentBuffer].ed.gotoLine(lineNum, 0)
+              app.gotoLineNav(app.currentBuffer, lineNum, 0)
             except ValueError:
               discard
         app.inputDialog.show(),
@@ -292,9 +292,13 @@ template registerPaletteCommands*(app: untyped): untyped =
         return
       try:
         let lineNum = parseInt(arg)
-        app.buffers[app.currentBuffer].ed.gotoLine(lineNum, 0)
+        app.gotoLineNav(app.currentBuffer, lineNum, 0)
       except ValueError:
         discard)
+  app.commandPalette.registerCommand("navigate.back", "Go Back", "Return to the previous navigation location", ccView, "Ctrl+-",
+    proc() = app.navGoBack())
+  app.commandPalette.registerCommand("navigate.forward", "Go Forward", "Advance to the next navigation location", ccView, "Ctrl+Shift+-",
+    proc() = app.navGoForward())
   app.commandPalette.registerCommand("navigate.matchingBracket", "Go to Matching Bracket", "Jump to the matching bracket or quote", ccView, "Ctrl+Shift+/",
     proc() = discard app.gotoMatchingBracket())
   app.commandPalette.registerCommand("palette.show", "Command Palette", "Show command palette", ccView, "Ctrl+Shift+P",

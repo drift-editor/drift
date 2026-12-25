@@ -217,7 +217,7 @@ template initCommands*(app: untyped): untyped =
         let info = app.closedTabs.pop()
         let idx = app.openBuffer(info.path)
         if idx >= 0 and idx < app.buffers.len:
-          app.buffers[idx].ed.gotoLine(info.line + 1, info.col)
+          app.gotoLineNav(idx, info.line + 1, info.col)
 
     # AI Review Changes
     app.commands.register("ai.reviewChanges") do ():
@@ -330,10 +330,16 @@ template initCommands*(app: untyped): untyped =
           if confirmed and text.len > 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
             try:
               let lineNum = parseInt(text)
-              app.buffers[app.currentBuffer].ed.gotoLine(lineNum, 0)
+              app.gotoLineNav(app.currentBuffer, lineNum, 0)
             except ValueError:
               discard
         app.inputDialog.show()
+
+    app.commands.bindKey({CtrlPressed}, KeyMinus, "navigate.back")
+    app.commands.register("navigate.back") do (): app.navGoBack()
+
+    app.commands.bindKey({CtrlPressed, ShiftPressed}, KeyMinus, "navigate.forward")
+    app.commands.register("navigate.forward") do (): app.navGoForward()
 
     # Debug
     app.commands.bindKey({}, KeyF5, "debug.start")

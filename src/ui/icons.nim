@@ -19,6 +19,8 @@ type
     iiGitBranch
     iiArrowUp
     iiArrowDown
+    iiArrowLeft
+    iiArrowRight
     iiWarning
     iiNewFile
     iiFolderLibrary
@@ -77,6 +79,8 @@ proc iconFileName(id: IconId): string =
   of iiGitBranch: "git-branch.svg"
   of iiArrowUp: "arrow-up.svg"
   of iiArrowDown: "arrow-down.svg"
+  of iiArrowLeft: "arrow-left.svg"
+  of iiArrowRight: "arrow-right.svg"
   of iiWarning: "warning.svg"
   of iiNewFile: "new-file.svg"
   of iiFolderLibrary: "folder-library.svg"
@@ -137,21 +141,34 @@ proc loadIcons*() =
     except CatchableError as e:
       echo "[icons] error loading ", svgPath, ": ", e.msg
 
-proc drawIconBitmap(bitmap: IconBitmap; dst: uirelays.Rect) =
+proc drawIconBitmap(bitmap: IconBitmap; dst: uirelays.Rect; alpha: float = 1.0) =
   if bitmap == nil or bitmap.pixels.len == 0: return
-  let pixels = cast[ptr UncheckedArray[uint32]](addr bitmap.pixels[0])
-  discard screen.drawRGBA(pixels, bitmap.width, bitmap.height, dst,
-                          RGBAFormat.argbPremultiplied)
+  if alpha >= 1.0:
+    let pixels = cast[ptr UncheckedArray[uint32]](addr bitmap.pixels[0])
+    discard screen.drawRGBA(pixels, bitmap.width, bitmap.height, dst,
+                            RGBAFormat.argbPremultiplied)
+  else:
+    # Pixels are premultiplied, so scaling every channel dims the icon.
+    var dimmed = newSeq[uint32](bitmap.pixels.len)
+    for i, p in bitmap.pixels:
+      let a = uint32(float(p shr 24) * alpha)
+      let r = uint32(float((p shr 16) and 0xFF) * alpha)
+      let g = uint32(float((p shr 8) and 0xFF) * alpha)
+      let b = uint32(float(p and 0xFF) * alpha)
+      dimmed[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+    let pixels = cast[ptr UncheckedArray[uint32]](addr dimmed[0])
+    discard screen.drawRGBA(pixels, bitmap.width, bitmap.height, dst,
+                            RGBAFormat.argbPremultiplied)
 
-proc drawIcon*(id: IconId; x, y: int) =
+proc drawIcon*(id: IconId; x, y: int; alpha: float = 1.0) =
   if id == iiNone or id notin iconImages: return
-  drawIconBitmap(iconImages[id], rect(x, y, IconSize, IconSize))
+  drawIconBitmap(iconImages[id], rect(x, y, IconSize, IconSize), alpha)
 
-proc drawIconCentered*(id: IconId; bounds: uirelays.Rect) =
+proc drawIconCentered*(id: IconId; bounds: uirelays.Rect; alpha: float = 1.0) =
   if id == iiNone or id notin iconImages: return
   let x = bounds.x + (bounds.w - IconSize) div 2
   let y = bounds.y + (bounds.h - IconSize) div 2
-  drawIconBitmap(iconImages[id], rect(x, y, IconSize, IconSize))
+  drawIconBitmap(iconImages[id], rect(x, y, IconSize, IconSize), alpha)
 
 proc hasIcon*(id: IconId): bool =
   id in iconImages

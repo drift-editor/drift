@@ -474,6 +474,26 @@ template buildEditorRoot*(app, layout): Node =
     true
   root.addChild(titleNode)
 
+  let navNode = newNode("navButtons")
+  navNode.bounds = rect(TitleBarButtonWidth * TitleBarButtonCount, 0,
+                        8 + 2 * TitleBarButtonWidth, TopBarHeight)
+  navNode.zIndex = 6
+  navNode.hitKind = hkControl
+  navNode.onMouseDown = proc(n: Node, e: Event): bool =
+    if e.button != LeftButton:
+      return false
+    let startX = TitleBarButtonWidth * TitleBarButtonCount + 8
+    if e.y >= TopBarHeight or e.x < startX or e.x >= startX + 2 * TitleBarButtonWidth:
+      return false
+    let navIdx = (e.x - startX) div TitleBarButtonWidth
+    if navIdx == 0:
+      app.commands.exec("navigate.back")
+    else:
+      app.commands.exec("navigate.forward")
+    true
+  navNode.onMouseMove = proc(n: Node, e: Event): bool = true
+  root.addChild(navNode)
+
   let editorActionsNode = newNode("editorActions")
   editorActionsNode.bounds = rect(
     max(0, layout.topBar.w - EditorActionButtonCount * TitleBarButtonWidth),

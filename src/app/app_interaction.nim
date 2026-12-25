@@ -84,7 +84,7 @@ proc finishTerminalInput*(app: App; layout: AppLayout) =
           if parts.len >= 3:
             try: col = parseInt(parts[2]) - 1
             except ValueError: discard
-          app.buffers[app.currentBuffer].ed.gotoLine(ln, max(col, 0))
+          app.gotoLineNav(app.currentBuffer, ln, max(col, 0))
   else:
     discard
 

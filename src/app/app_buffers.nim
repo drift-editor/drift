@@ -16,6 +16,7 @@ proc paneIdForBuffer(app: App; bufferId: int): int
 proc activePaneNode(app: App): EditorPaneNode
 proc ensurePaneTabBar(app: App; paneId: int): TabBar
 proc syncDocumentViews(app: App)
+proc navRecord(app: App; force = false; provisional = false)
 
 proc showWelcome*(app: App) =
   app.screen = asWelcome
@@ -29,6 +30,7 @@ proc hideWelcome*(app: App) =
 
 proc switchBuffer(app: App, idx: int) =
   if idx >= 0 and idx < app.buffers.len:
+    app.navRecord(force = true)
     app.comp.dismiss()
     let bufferId = app.buffers[idx].id
     let ownerPaneId = app.paneIdForBuffer(bufferId)
@@ -55,12 +57,13 @@ proc switchBuffer(app: App, idx: int) =
         app.focus = afEditor
       else:
         app.searchPanel.findAll(addr app.buffers[idx].ed)
+    app.navRecord(force = true, provisional = true)
 
 
 proc closeBuffer(app: App, idx: int; closeEmptyPane = true) =
   if idx < 0 or idx >= app.buffers.len:
     return
-
+  app.navRecord(force = true)
   app.comp.dismiss()
   let b = app.buffers[idx]
   let bufferId = b.id

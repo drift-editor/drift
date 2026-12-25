@@ -75,7 +75,7 @@ proc openMarkdownLink(app: App, baseDir, url: string) =
           if frag.len > 1 and (frag[0] == 'L' or frag[0] == 'l') and frag[1 .. ^1].allCharsInSet({'0'..'9'}):
             try:
               let ln = parseInt(frag[1 .. ^1])
-              app.buffers[openedIdx].ed.gotoLine(ln, 0)
+              app.gotoLineNav(openedIdx, ln, 0)
             except ValueError:
               discard
   elif target.len > 0 and dirExists(target):
