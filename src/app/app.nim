@@ -130,6 +130,10 @@ type
     acpModelOptions: seq[AcpModelOption]
     acpModelConfigId: string
     acpCurrentModelValue: string
+    acpModes: seq[AcpModeOption]
+    acpCurrentModeId: string
+    acpCommandsJson: string
+    acpUsageText: string
     acpModelsReported: bool
     pendingAcpModelPicker: bool
 
@@ -400,6 +404,11 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     for p in CommonAgents:
       app.contextMenu.addCheckbox(p.id, p.label, p.id == app.config.aiAgent,
                                   app.makeSelectAgentAction(p.id))
+    if app.acpModes.len > 0 and not isHttpAgent(app.config.aiAgent):
+      app.contextMenu.addSeparator()
+      for m in app.acpModes:
+        app.contextMenu.addCheckbox("mode-" & m.id, "Mode: " & m.label,
+          m.id == app.acpCurrentModeId, app.makeSelectModeAction(m.id))
     if isHttpAgent(app.config.aiAgent):
       app.contextMenu.addSeparator()
       app.contextMenu.addItem("apikey", "Set API Key", proc() = app.promptApiKey())
@@ -1360,11 +1369,51 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         except CatchableError:
           discard
         pushAiToRemote(app, %*{"type": "ai.permission", "permId": resp.permId,
-          "title": resp.toolTitle, "options": permOpts})
-        discard app.notificationManager.warning("AI 请求权限（可在手机端审批）: " & resp.toolTitle)
+          "title": resp.toolTitle, "detail": resp.permDetail, "kind": resp.toolKind,
+          "options": permOpts})
+        if app.modelSelectDialog != nil and permOpts.kind == JArray and permOpts.len > 0:
+          var pairs: seq[tuple[value, label: string]] = @[]
+          for opt in permOpts:
+            pairs.add((opt.getOrDefault("optionId").getStr(), opt.getOrDefault("name").getStr()))
+          let pid = resp.permId
+          app.modelSelectDialog.onSelectAcpModel = proc(optionId: string) =
+            if app.aiThread != nil:
+              app.aiThread.replyPermission(pid, optionId)
+          app.modelSelectDialog.onDismissed = proc(tag: int) =
+            if app.aiThread != nil:
+              app.aiThread.replyPermission(tag, "")
+          app.modelSelectDialog.showPermission("Permission: " & resp.toolTitle,
+            resp.permDetail, pid, pairs)
+          app.modelSelectDialog.centerOnScreen(app.width, app.height)
+          discard app.interaction.consume()
       of amkPermissionDone:
+        if app.modelSelectDialog != nil and app.modelSelectDialog.isVisible and
+           app.modelSelectDialog.permissionMode and
+           app.modelSelectDialog.contextTag == resp.permId:
+          app.modelSelectDialog.hide()
         pushAiToRemote(app, %*{"type": "ai.permissionDone", "permId": resp.permId,
           "optionId": resp.text})
+      of amkModesChanged:
+        app.acpModes = resp.modeOptions
+        app.acpCurrentModeId = resp.text
+        if resp.text.len > 0:
+          app.aiPanel.planMode = resp.text.toLowerAscii().contains("plan")
+        pushAgentModel(app)
+      of amkModeChanged:
+        app.acpCurrentModeId = resp.text
+        app.aiPanel.planMode = resp.text.toLowerAscii().contains("plan")
+        pushAgentModel(app)
+      of amkCommandsChanged:
+        app.acpCommandsJson = resp.text
+        var cmdArr = newJArray()
+        try:
+          cmdArr = parseJson(resp.text)
+        except CatchableError:
+          discard
+        pushAiToRemote(app, %*{"type": "ai.commands", "commands": cmdArr})
+      of amkUsageUpdate:
+        app.acpUsageText = resp.text
+        pushAiToRemote(app, %*{"type": "ai.usage", "text": resp.text})
       of amkFileChanged:
         let path = resp.text
         stderr.writeLine("[app] AI changed file: " & path)

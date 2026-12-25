@@ -98,6 +98,9 @@ h4.md-h, h5.md-h, h6.md-h { font-size: 14px; }
 .plan-icon { flex-shrink: 0; width: 16px; color: var(--text-secondary); }
 .perm-card { align-self: stretch; background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; }
 .perm-title { font-size: 13.5px; font-weight: 600; margin-bottom: 8px; color: var(--text); word-break: break-word; }
+.perm-detail { margin: 0 0 10px 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.4; color: var(--text); white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow: auto; }
+.usage-bar { padding: 0 14px 5px 14px; font-size: 11px; color: var(--text-secondary); text-align: right; }
+.opt-section { padding: 10px 16px 4px 16px; font-size: 11px; font-weight: 600; color: var(--text-secondary); }
 .perm-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .perm-btn { padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-hover); color: var(--text); font-size: 13px; }
 .perm-btn.allow { background: var(--accent); color: #ffffff; border-color: var(--accent); }
@@ -208,6 +211,10 @@ var
   permCardState: seq[Element] = @[]
   permChoiceKeys: seq[string] = @[]
   permChoiceLabels: seq[string] = @[]
+  modesJson: JsonNode = newJArray()
+  currentModeId = ""
+  slashCommandsJson: JsonNode = newJArray()
+  slashOpen = false
   streaming = false
   toastCounter = 0
   activeProjectPath = ""
@@ -233,6 +240,7 @@ var
   mentionPopEl: Element
   alertPillEl: Element
   toastEl: Element
+  usageLabelEl: Element
   audioEl: Element
 
   projNames: seq[string] = @[]
@@ -407,12 +415,32 @@ proc makeProjectOpenClick(rowPath: string): proc(ev: dom.Event) {.closure.}
 proc makeNewSessionClick(newSessionPath: string): proc(ev: dom.Event) {.closure.}
 proc makeRemoveThumbClick(idxToRemove: int): proc(ev: dom.Event) {.closure.}
 proc makeMentionPickClick(rel: string): proc(ev: dom.Event) {.closure.}
+proc makeModeRowClick(modeId: string): proc(ev: dom.Event) {.closure.}
+proc makeSlashPickClick(cmdName: string): proc(ev: dom.Event) {.closure.}
 
 proc renderSheetList() =
   if sheetListEl.isNil: return
   sheetListEl.textContent = ""
   if sheetKind == "agent":
-    if not sheetTitleEl.isNil: sheetTitleEl.textContent = "选择 AI Agent".cstring
+    if modesJson != nil and modesJson.kind == JArray and modesJson.len > 0:
+      if not sheetTitleEl.isNil: sheetTitleEl.textContent = "Agent 与模式".cstring
+      sheetListEl.appendChild(mk("div", "opt-section", "会话模式 (Session Mode)"))
+      for m in modesJson:
+        let mid = m.getOrDefault("id").getStr()
+        let row = mk("div", "opt-row", "")
+        let mainCol = mk("div", "opt-main", "")
+        mainCol.appendChild(mk("div", "opt-label", m.getOrDefault("label").getStr()))
+        let mdesc = m.getOrDefault("description").getStr()
+        if mdesc.len > 0:
+          mainCol.appendChild(mk("div", "opt-sub", mdesc))
+        row.appendChild(mainCol)
+        if mid == currentModeId:
+          row.appendChild(mk("span", "opt-check", "✓"))
+        row.onclick = makeModeRowClick(mid)
+        sheetListEl.appendChild(row)
+      sheetListEl.appendChild(mk("div", "opt-section", "AI Agent"))
+    elif not sheetTitleEl.isNil:
+      sheetTitleEl.textContent = "选择 AI Agent".cstring
     for item in agentsJson:
       let aid = item.getOrDefault("id").getStr()
       let row = mk("div", "opt-row", "")
@@ -588,9 +616,11 @@ proc renderPlanCard(text: string) =
     activePlanRowsEl.appendChild(row)
   scrollChatBottom()
 
-proc appendPermissionCard(permId: int, title: string, options: JsonNode) =
+proc appendPermissionCard(permId: int, title, detail: string, options: JsonNode) =
   let card = mk("div", "perm-card", "")
   card.appendChild(mk("div", "perm-title", "权限请求：" & title))
+  if detail.len > 0:
+    card.appendChild(mk("pre", "perm-detail", detail))
   let btnBox = mk("div", "perm-btns", "")
   if options != nil and options.kind == JArray:
     for opt in options:
@@ -736,6 +766,7 @@ proc renderAttachBar() =
 
 proc hideMentionPopup() =
   mentionOpen = false
+  slashOpen = false
   lastMentionQuery = ""
   if not mentionPopEl.isNil:
     mentionPopEl.setAttribute("class", "mention-pop hidden".cstring)
@@ -777,8 +808,39 @@ proc updateMentionState() =
       if isOpen:
         sendJson(%*{"type": "file.suggest", "query": q})
     renderMentionItems()
-  else:
-    hideMentionPopup()
+    return
+
+  # Agent-advertised slash command completion (not hardcoded presets).
+  if slashCommandsJson != nil and slashCommandsJson.kind == JArray and slashCommandsJson.len > 0 and
+     val.len > 1 and val[0] == '/':
+    var hasSpace = false
+    for idx in 1 ..< cursor:
+      if val[idx] in {' ', '\t', '\n', '\r'}:
+        hasSpace = true
+        break
+    if not hasSpace:
+      let q = val[1 ..< cursor].toLowerAscii()
+      var matches: seq[JsonNode] = @[]
+      for c in slashCommandsJson:
+        let nm = c.getOrDefault("name").getStr()
+        if nm.toLowerAscii().startsWith(q):
+          matches.add(c)
+      if matches.len > 0 and not mentionPopEl.isNil:
+        mentionPopEl.textContent = "".cstring
+        for c in matches:
+          let nm = c.getOrDefault("name").getStr()
+          let row = mk("div", "mention-row", "")
+          row.appendChild(mk("div", "opt-label", "/" & nm))
+          let desc = c.getOrDefault("description").getStr()
+          if desc.len > 0:
+            row.appendChild(mk("div", "opt-sub", desc))
+          row.onclick = makeSlashPickClick(nm)
+          mentionPopEl.appendChild(row)
+        mentionOpen = false
+        slashOpen = true
+        mentionPopEl.setAttribute("class", "mention-pop".cstring)
+        return
+  hideMentionPopup()
 
 proc handleServerJson(text: string) =
   var j: JsonNode
@@ -805,12 +867,20 @@ proc handleServerJson(text: string) =
         activeProjectPath = j["activeProject"].getStr()
       if j.hasKey("projects") and j["projects"].kind == JArray:
         updateProjectsFromJson(j["projects"])
+      if j.hasKey("usage") and not usageLabelEl.isNil:
+        let uText = j["usage"].getStr("")
+        usageLabelEl.textContent = uText.cstring
+        usageLabelEl.setAttribute("class", if uText.len > 0: "usage-bar".cstring else: "usage-bar hidden".cstring)
   of "agentModel":
     agentsJson = j.getOrDefault("agents")
     modelsJson = j.getOrDefault("models")
     if agentsJson == nil: agentsJson = newJArray()
     if modelsJson == nil: modelsJson = newJArray()
     modelLoadingFlag = j.getOrDefault("modelLoading").getBool(false)
+    modesJson = j.getOrDefault("modes")
+    if modesJson == nil or modesJson.kind != JArray:
+      modesJson = newJArray()
+    currentModeId = j.getOrDefault("currentModeId").getStr()
     if not agentPillEl.isNil:
       agentPillEl.textContent = j.getOrDefault("agentLabel").getStr("Agent").cstring
     if not modelPillEl.isNil:
@@ -870,7 +940,16 @@ proc handleServerJson(text: string) =
     renderPlanCard(j.getOrDefault("text").getStr())
   of "ai.permission":
     appendPermissionCard(j.getOrDefault("permId").getInt(),
-      j.getOrDefault("title").getStr(), j.getOrDefault("options"))
+      j.getOrDefault("title").getStr(), j.getOrDefault("detail").getStr(), j.getOrDefault("options"))
+  of "ai.commands":
+    slashCommandsJson = j.getOrDefault("commands")
+    if slashCommandsJson == nil or slashCommandsJson.kind != JArray:
+      slashCommandsJson = newJArray()
+  of "ai.usage":
+    if not usageLabelEl.isNil:
+      let uText = j.getOrDefault("text").getStr()
+      usageLabelEl.textContent = uText.cstring
+      usageLabelEl.setAttribute("class", if uText.len > 0: "usage-bar".cstring else: "usage-bar hidden".cstring)
   of "ai.permissionDone":
     finishPermissionCard(j.getOrDefault("permId").getInt(), j.getOrDefault("optionId").getStr())
   of "ai.done":
@@ -983,6 +1062,17 @@ proc makePermClick(pid: int, optId: string): proc(ev: dom.Event) {.closure.} =
   return proc(ev: dom.Event) {.closure.} =
     sendJson(%*{"type": "permission.reply", "permId": pid, "optionId": optId})
 
+proc makeModeRowClick(modeId: string): proc(ev: dom.Event) {.closure.} =
+  result = proc(ev: dom.Event) =
+    sendJson(%*{"type": "select.mode", "value": modeId})
+    setSheetOpen("")
+
+proc makeSlashPickClick(cmdName: string): proc(ev: dom.Event) {.closure.} =
+  result = proc(ev: dom.Event) =
+    stopPropagation(ev)
+    setElValue(inputEl, ("/" & cmdName & " ").cstring)
+    hideMentionPopup()
+
 proc makeAgentRowClick(aid: string): proc(ev: dom.Event) {.closure.} =
   result = proc(ev: dom.Event) =
     sendJson(%*{"type": "select.agent", "id": aid})
@@ -1069,6 +1159,8 @@ proc buildUi() =
   let composerWrap = mk("div", "composer-wrap", "")
   attachBarEl = mk("div", "attach-bar hidden", "")
   append(composerWrap, attachBarEl)
+  usageLabelEl = mk("div", "usage-bar hidden", "")
+  append(composerWrap, usageLabelEl)
   let composerBox = mk("div", "composer-box", "")
   let composerTools = mk("div", "composer-tools", "")
   let attachBtn = mk("button", "icon-btn", "")
@@ -1119,7 +1211,7 @@ proc buildUi() =
   inputEl = document.createElement("textarea")
   inputEl.setAttribute("class", "input".cstring)
   inputEl.setAttribute("rows", "1".cstring)
-  inputEl.setAttribute("placeholder", "发消息，@ 引用文件...".cstring)
+  inputEl.setAttribute("placeholder", "发消息，@ 引用文件，/ 斜杠命令...".cstring)
   inputEl.addEventListener("input", proc(ev: dom.Event) =
     updateMentionState()
   )

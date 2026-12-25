@@ -628,4 +628,42 @@ block:
   check(sawPlainModel and not sawPresetSuffix,
         "ACP toolbar shows model name without Light/Heavy preset suffix")
 
+block:
+  var dlg = newModelSelectDialog(font)
+  dlg.showPermission("Permission: Run tests", "命令: nimble test\nPath: src/a.nim", 42, @[
+    (value: "allow_once", label: "Allow once"),
+    (value: "reject_once", label: "Reject")
+  ])
+  check(dlg.isVisible and dlg.permissionMode and dlg.contextTag == 42,
+        "permission dialog opens in permission mode")
+  check(dlg.detailText.contains("nimble test"), "permission detail text stored")
+  dlg.centerOnScreen(1200, 800)
+  dlg.render(1200, 800)
+  var sawDetail = false
+  for rec in drawn:
+    if rec.text.contains("nimble test"): sawDetail = true
+  check(sawDetail, "permission detail rendered on dialog")
+
+  var chosen = ""
+  var dismissedTag = -1
+  dlg.onSelectAcpModel = proc(optionId: string) = chosen = optionId
+  dlg.onDismissed = proc(tag: int) = dismissedTag = tag
+  discard dlg.handleInput(Event(kind: KeyDownEvent, key: KeyEsc, mods: {}))
+  check(not dlg.isVisible and dismissedTag == 42 and chosen.len == 0,
+        "Esc on permission dialog reports cancelled with matching tag")
+
+  dlg.showPermission("Permission: Run tests", "$ nimble test", 43, @[
+    (value: "allow_once", label: "Allow once"),
+    (value: "reject_once", label: "Reject")
+  ])
+  dlg.onSelectAcpModel = proc(optionId: string) = chosen = optionId
+  dlg.onDismissed = proc(tag: int) = dismissedTag = tag
+  discard dlg.handleInput(Event(kind: KeyDownEvent, key: KeyEnter, mods: {}))
+  check(not dlg.isVisible and chosen == "allow_once" and dismissedTag == 42,
+        "Enter on permission option chooses option without firing dismiss callback")
+
+  dlg.showAcpModels(@[(value: "m1", label: "Model 1")], "m1")
+  check(not dlg.permissionMode and dlg.detailText.len == 0 and dlg.bounds.h == 460,
+        "showAcpModels resets permission mode and restores dialog height")
+
 echo "All AI UI tests passed!"

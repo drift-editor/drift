@@ -176,6 +176,10 @@ proc applyAgent(app: App, agentId: string) =
   app.acpModelOptions = @[]
   app.acpModelConfigId = ""
   app.acpCurrentModelValue = ""
+  app.acpModes = @[]
+  app.acpCurrentModeId = ""
+  app.acpCommandsJson = ""
+  app.acpUsageText = ""
   app.acpModelsReported = false
   app.pendingAcpModelPicker = false
   app.aiPanel.acpModelMode = not isHttpAgent(agentId)
@@ -195,6 +199,11 @@ proc selectAgent(app: App, agentId: string)
 proc makeSelectAgentAction(app: App, agentId: string): proc() =
   ## Factory to avoid Nim's loop-variable closure capture bug.
   result = proc() = app.selectAgent(agentId)
+
+proc makeSelectModeAction(app: App, modeId: string): proc() =
+  result = proc() =
+    if app.aiThread != nil:
+      app.aiThread.setAcpMode(modeId)
 
 proc selectAgent(app: App, agentId: string) =
   ## Switch the active AI provider. Re-selecting the current agent is a no-op;

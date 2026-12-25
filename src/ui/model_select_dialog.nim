@@ -50,6 +50,10 @@ type
     onSelectModel*: proc(providerId, model: string)
     onToggleModel*: proc(providerId, model: string, enabled: bool)
     onSelectAcpModel*: proc(value: string)
+    detailText*: string
+    permissionMode*: bool
+    contextTag*: int
+    onDismissed*: proc(tag: int)
 
 proc newModelSelectDialog*(font: Font): ModelSelectDialog =
   ModelSelectDialog(
@@ -70,7 +74,11 @@ proc newModelSelectDialog*(font: Font): ModelSelectDialog =
     onSelectAuto: nil,
     onSelectModel: nil,
     onToggleModel: nil,
-    onSelectAcpModel: nil
+    onSelectAcpModel: nil,
+    detailText: "",
+    permissionMode: false,
+    contextTag: 0,
+    onDismissed: nil
   )
 
 proc centerOnScreen*(dialog: ModelSelectDialog, screenWidth, screenHeight: int) =
@@ -93,6 +101,14 @@ proc show*(dialog: ModelSelectDialog; activePreset = "";
 
 proc hide*(dialog: ModelSelectDialog) =
   dialog.isVisible = false
+  dialog.permissionMode = false
+
+proc dismissDialog(dialog: ModelSelectDialog) =
+  let wasPerm = dialog.permissionMode
+  let tag = dialog.contextTag
+  dialog.hide()
+  if wasPerm and dialog.onDismissed != nil:
+    dialog.onDismissed(tag)
 
 proc setModels*(dialog: ModelSelectDialog,
                 allModels: seq[tuple[providerId, model, label: string]]) =
@@ -109,6 +125,9 @@ proc showAcpModels*(dialog: ModelSelectDialog,
                     options: seq[tuple[value, label: string]], currentValue: string) =
   ## Show a model list reported by an ACP agent, with `currentValue` preselected.
   dialog.acpMode = true
+  dialog.permissionMode = false
+  dialog.detailText = ""
+  dialog.bounds.h = 460
   dialog.acpCurrentValue = currentValue
   dialog.items = @[]
   dialog.selectedIndex = 0
@@ -134,11 +153,35 @@ proc isModelEnabled*(dialog: ModelSelectDialog, providerId, model: string): bool
     return true
   return (providerId & "/" & model) in dialog.enabledModels
 
+proc detailAreaH(dialog: ModelSelectDialog): int =
+  if dialog.detailText.len == 0: return 0
+  let fm = dialog.font.getFontMetrics()
+  let numLines = min(9, max(1, dialog.detailText.count('\n') + 1))
+  result = min(200, numLines * fm.lineHeight + 16)
+
+proc showPermission*(dialog: ModelSelectDialog, title, detail: string,
+                     tag: int, options: seq[tuple[value, label: string]]) =
+  dialog.title = title
+  dialog.detailText = detail
+  dialog.permissionMode = true
+  dialog.contextTag = tag
+  dialog.acpMode = true
+  dialog.acpCurrentValue = "\0"  # No "Active" badge on permission options
+  dialog.items = @[]
+  dialog.selectedIndex = 0
+  dialog.scrollOffset = 0
+  for opt in options:
+    dialog.items.add(ModelSelectItem(kind: msiModel, providerId: "",
+                                     model: opt.value, label: opt.label))
+  let rows = min(8, max(1, dialog.items.len))
+  dialog.bounds.h = min(660, max(260, 44 + dialog.detailAreaH + 16 + rows * ItemHeight + 40))
+  dialog.isVisible = true
+
 proc listY(dialog: ModelSelectDialog): int =
-  dialog.bounds.y + 44
+  dialog.bounds.y + 44 + dialog.detailAreaH
 
 proc listH(dialog: ModelSelectDialog): int =
-  dialog.bounds.h - 44 - 16
+  dialog.bounds.h - 44 - dialog.detailAreaH - 16
 
 proc maxScroll(dialog: ModelSelectDialog): int =
   max(0, dialog.items.len - dialog.listH div ItemHeight)
@@ -151,7 +194,7 @@ proc handleInput*(dialog: ModelSelectDialog, event: Event): bool =
   of KeyDownEvent:
     case event.key
     of KeyEsc:
-      dialog.hide()
+      dialog.dismissDialog()
       return true
     of KeyEnter:
       if dialog.selectedIndex >= 0 and dialog.selectedIndex < dialog.items.len:
@@ -188,7 +231,7 @@ proc handleInput*(dialog: ModelSelectDialog, event: Event): bool =
   of MouseDownEvent:
     if event.x < dialog.bounds.x or event.x >= dialog.bounds.x + dialog.bounds.w or
        event.y < dialog.bounds.y or event.y >= dialog.bounds.y + dialog.bounds.h:
-      dialog.hide()
+      dialog.dismissDialog()
       return true
 
     # List item clicks
@@ -250,8 +293,30 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
   fillRect(rect(dialog.bounds.x + dialog.bounds.w - 1, dialog.bounds.y, 1, dialog.bounds.h), borderC)
 
   # Title
-  discard dialog.font.drawText(dialog.bounds.x + 16, dialog.bounds.y + 12, dialog.title, textC, bg)
+  var titleText = dialog.title
+  let titleMaxW = dialog.bounds.w - 32
+  if titleText.len > 4:
+    while titleText.len > 4 and dialog.font.measureText(titleText).w > titleMaxW:
+      titleText = titleText.substr(0, max(1, titleText.len - 4)) & "..."
+  discard dialog.font.drawText(dialog.bounds.x + 16, dialog.bounds.y + 12, titleText, textC, bg)
   fillRect(rect(dialog.bounds.x, dialog.bounds.y + 40, dialog.bounds.w, 1), borderC)
+
+  if dialog.detailText.len > 0:
+    let dArea = dialog.detailAreaH
+    let dY = dialog.bounds.y + 44
+    let maxLines = max(1, (dArea - 12) div max(1, fm.lineHeight))
+    let rawLines = dialog.detailText.split('\n')
+    var shown = 0
+    for idx in 0 ..< min(rawLines.len, maxLines):
+      var ln = rawLines[idx]
+      if idx == maxLines - 1 and rawLines.len > maxLines:
+        ln &= " ..."
+      let maxW = dialog.bounds.w - 28
+      while ln.len > 4 and dialog.font.measureText(ln).w > maxW:
+        ln = ln.substr(0, max(1, ln.len - 4)) & "..."
+      discard dialog.font.drawText(dialog.bounds.x + 14, dY + 4 + shown * fm.lineHeight, ln, textMuted, bg)
+      inc shown
+    fillRect(rect(dialog.bounds.x, dialog.listY - 5, dialog.bounds.w, 1), borderC)
 
   # List
   let listX = dialog.bounds.x + ListPadding
@@ -301,7 +366,8 @@ proc render*(dialog: ModelSelectDialog, viewportW, viewportH: int) =
     y += ItemHeight
 
   # Hint
-  let hint = if dialog.acpMode: "Enter to select, Esc to cancel"
+  let hint = if dialog.permissionMode: "Enter to choose, Esc to cancel (same choice syncs to phone)"
+             elif dialog.acpMode: "Enter to select, Esc to cancel"
              else: "Enter to select, Space to toggle, Esc to cancel"
   let hintW = dialog.font.measureText(hint).w
   discard dialog.font.drawText(dialog.bounds.x + (dialog.bounds.w - hintW) div 2,

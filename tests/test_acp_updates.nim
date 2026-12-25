@@ -85,6 +85,21 @@ check(ex.deniedExec and ex.outcome["outcome"]["optionId"].getStr() == "abort_xyz
 let meta = buildPermissionRequestPayload(execToolCallOpts)
 check(meta.title == "rm -rf build" and meta.optionsJson.contains("abort_xyz"),
       "permission request payload carries toolCall title and options")
+check(meta.detail.contains("Path:") == false and meta.kind == "execute",
+      "permission payload carries kind")
+
+let richPerm = %*{
+  "toolCall": {
+    "toolCallId": "t10", "title": "Run tests", "kind": "execute",
+    "rawInput": {"command": "nimble test -r tests/test_a.nim", "cwd": "/proj"},
+    "content": [{"type": "diff", "path": "src/a.nim", "oldText": "x = 1", "newText": "x = 2"}]
+  },
+  "options": [{"optionId": "ok1", "name": "Allow once", "kind": "allow_once"}]
+}
+let rmeta = buildPermissionRequestPayload(richPerm)
+check(rmeta.detail.contains("$ nimble test -r tests/test_a.nim") and
+      rmeta.detail.contains("Diff: src/a.nim") and rmeta.detail.contains("+ x = 2"),
+      "permission detail includes command and diff preview")
 
 let onlyAllowExec = %*{
   "permissionType": "execute_shell",
@@ -95,3 +110,45 @@ check(ex2.deniedExec and ex2.outcome["outcome"]["outcome"].getStr() == "cancelle
       "exec without reject option falls back to cancelled outcome instead of fake deny id")
 
 echo "All ACP update tests passed!"
+
+# Agent capabilities key, fs slice, terminal UTF-8 trim, modes/commands/usage updates
+let stdInit = %*{"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": true}}}
+check(parseAcpImageCapSupported(stdInit), "image capability read from standard agentCapabilities")
+let legacyInit = %*{"capabilities": {"promptCapabilities": {"image": true}}}
+check(parseAcpImageCapSupported(legacyInit), "image capability legacy capabilities key fallback")
+
+let fileTxt = "l1\nl2\nl3\nl4"
+check(readTextFileSlice(fileTxt, 2, 2) == "l2\nl3", "readTextFileSlice line=2 limit=2")
+check(readTextFileSlice(fileTxt, 1, 0) == fileTxt, "readTextFileSlice limit=0 returns whole file")
+check(readTextFileSlice(fileTxt, 10, 2) == "", "readTextFileSlice line past EOF empty")
+check(readTextFileSlice(fileTxt, 0, 1) == "l1", "readTextFileSlice line 0 clamped to 1")
+
+var utfBuf = "ab" & "中文测试" & "cd"
+# Force truncation inside a multibyte UTF-8 codepoint by picking odd byte limit.
+discard trimTerminalBuffer(utfBuf, 7)
+check(utfBuf.len > 0 and (ord(utfBuf[0]) and 0xC0) != 0x80,
+      "trimTerminalBuffer starts on UTF-8 codepoint boundary")
+
+let modeInfo = parseAcpModeState(%*{"currentModeId": "plan", "availableModes": [
+  {"id": "code", "name": "Code"}, {"id": "plan", "name": "Plan", "description": "Read-only"}
+]})
+check(modeInfo.found and modeInfo.currentModeId == "plan" and modeInfo.options.len == 2,
+      "parseAcpModeState parses modes")
+
+let suMode = parseAcpSessionUpdate(%*{"sessionUpdate": "current_mode_update", "currentModeId": "code"}, false)
+check(suMode.len == 1 and suMode[0].kind == amkModeChanged and suMode[0].text == "code",
+      "current_mode_update parsed")
+
+let suCmds = parseAcpSessionUpdate(%*{"sessionUpdate": "available_commands_update", "availableCommands": [
+  {"name": "compact", "description": "Compact context"}, {"name": "review", "description": "Review code"}
+]}, false)
+check(suCmds.len == 1 and suCmds[0].kind == amkCommandsChanged and suCmds[0].text.contains("compact"),
+      "available_commands_update parsed")
+
+let suUsage = parseAcpSessionUpdate(%*{"sessionUpdate": "usage_update", "used": 42000, "size": 200000,
+  "cost": {"amount": 0.123, "currency": "USD"}}, false)
+check(suUsage.len == 1 and suUsage[0].kind == amkUsageUpdate and
+      suUsage[0].text.contains("42.0k") and suUsage[0].text.contains("21%"),
+      "usage_update formatted with context percentage")
+
+echo "Extended ACP v1 tests passed!"

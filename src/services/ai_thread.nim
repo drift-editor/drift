@@ -2,7 +2,7 @@
 ## Communicates with Kimi Code CLI via ACP (Agent Communication Protocol)
 ## ACP is JSON-RPC 2.0 over stdio.
 
-import std/[options, json, os, osproc, strutils, streams, atomics, cmdline, times]
+import std/[options, json, os, osproc, strutils, strtabs, streams, atomics, cmdline, times, tables]
 when defined(windows):
   import std/winlean
 else:
@@ -40,6 +40,11 @@ type
     amkPermissionRequest ## thread -> UI: agent requests permission (permId, toolTitle, text=options JSON)
     amkPermissionReply   ## UI -> thread: permission decision (permId, text=optionId or "" to cancel)
     amkPermissionDone    ## thread -> UI: permission resolved (permId, text=chosen optionId or "")
+    amkSetMode           ## UI -> thread: switch ACP session mode (text=modeId)
+    amkModesChanged      ## thread -> UI: full ACP mode list (modeOptions, text=currentModeId)
+    amkModeChanged       ## thread -> UI: current ACP mode changed (text=currentModeId)
+    amkCommandsChanged   ## thread -> UI: agent slash commands (text=JSON array of {name, description})
+    amkUsageUpdate       ## thread -> UI: context/cost usage summary (text=formatted label)
 
   AcpModelOption* = object
     value*: string        ## modelId or config option value
@@ -49,6 +54,17 @@ type
   AcpImagePart* = object
     mimeType*: string
     data*: string         ## base64-encoded image bytes
+
+  AcpModeOption* = object
+    id*: string
+    label*: string
+    description*: string
+
+  AcpTerminal* = ref object
+    p: Process
+    output: string
+    truncated: bool
+    maxBytes: int
 
   AIMessage* = object
     kind*: AIMessageKind
@@ -68,6 +84,8 @@ type
     toolStatus*: string     ## For amkToolCall: pending/in_progress/completed/failed
     toolOutput*: string     ## For amkToolCall: textual content summary
     permId*: int            ## For permission request/reply/done correlation
+    permDetail*: string     ## For amkPermissionRequest: command/path/diff detail text
+    modeOptions*: seq[AcpModeOption]  ## For amkModesChanged: available ACP session modes
 
   AIThread* = ref object
     reqChan: SPSChannel[AIMessage]
@@ -81,6 +99,8 @@ type
     shuttingDown*: Atomic[bool]
     remoteApproval*: Atomic[bool]
     cancelFlag*: Atomic[bool]
+    terminals: Table[string, AcpTerminal]
+    nextTermId: int
     history: seq[ChatTurn]   ## Multi-turn conversation memory (built-in HTTP agent)
     planMode*: bool          ## Plan mode: generate plan before executing
 
@@ -217,6 +237,69 @@ proc resolveWorkspacePath*(path, root: string): string =
   else: canonicalPathForCheck(root / path)
 
 const MaxFileWriteSize* = 10_000_000  ## 10 MB per-file write cap for ACP agents.
+const MaxFileReadSize* = 10_000_000   ## 10 MB read cap for ACP fs/read_text_file.
+
+proc readTextFileSlice*(content: string, line, limit: int): string =
+  ## Slice text by ACP line/limit (line is 1-based; limit <= 0 means all remaining
+  ## lines). Preserves original line endings by splitting on '\n' only.
+  if line <= 1 and limit <= 0:
+    return content
+  let lines = content.split('\n')
+  let startIdx = max(0, line - 1)
+  if startIdx >= lines.len:
+    return ""
+  let endIdx = if limit > 0: min(lines.len, startIdx + limit) else: lines.len
+  result = lines[startIdx ..< endIdx].join("\n")
+
+proc trimTerminalBuffer*(buf: var string, maxBytes: int): bool =
+  ## Truncate from the beginning on a UTF-8 codepoint boundary per ACP spec.
+  if maxBytes < 0 or buf.len <= maxBytes:
+    return false
+  if maxBytes == 0:
+    buf.setLen(0)
+    return true
+  var startIdx = buf.len - maxBytes
+  while startIdx < buf.len and (ord(buf[startIdx]) and 0xC0) == 0x80:
+    inc startIdx
+  buf = buf.substr(startIdx)
+  return true
+
+proc drainAcpTerminal(term: AcpTerminal) =
+  if term == nil or term.p == nil:
+    return
+  let stream = term.p.outputStream()
+  if stream == nil:
+    return
+  while term.p.hasData():
+    var chunk = newString(16384)
+    let n = stream.readDataStr(chunk, 0 ..< 16384)
+    if n <= 0:
+      break
+    if n < chunk.len:
+      chunk.setLen(n)
+    term.output.add(chunk)
+    if term.output.len > term.maxBytes:
+      discard trimTerminalBuffer(term.output, term.maxBytes)
+      term.truncated = true
+
+proc terminalExitCode(term: AcpTerminal): int =
+  if term == nil or term.p == nil: return -1
+  peekExitCode(term.p)
+
+proc terminalExitStatusJson(term: AcpTerminal): JsonNode =
+  let code = terminalExitCode(term)
+  if code == -1:
+    return newJNull()
+  result = %*{"exitCode": code, "signal": newJNull()}
+
+proc closeAcpTerminals(t: AIThread, killRunning = true) =
+  for _, term in t.terminals.mpairs:
+    if term == nil or term.p == nil: continue
+    drainAcpTerminal(term)
+    if killRunning and terminalExitCode(term) == -1:
+      try: term.p.terminate() except CatchableError: discard
+    try: term.p.close() except CatchableError: discard
+  t.terminals.clear()
 
 proc permissionCancelledOutcome(): JsonNode =
   %*{"outcome": {"outcome": "cancelled"}}
@@ -245,7 +328,9 @@ proc autoPermissionOutcome*(params: JsonNode): tuple[outcome: JsonNode, deniedEx
       return (permissionSelectedOutcome(opt{"optionId"}.getStr("")), false)
   return (permissionSelectedOutcome(params["options"][0]{"optionId"}.getStr("")), false)
 
-proc buildPermissionRequestPayload*(params: JsonNode): tuple[title: string, optionsJson: string] =
+proc buildPermissionRequestPayload*(params: JsonNode):
+    tuple[title, detail, kind, optionsJson: string] =
+  ## Build UI-ready permission summary including rawInput (command/paths) and diff.
   var opts = newJArray()
   if params.hasKey("options") and params["options"].kind == JArray:
     for opt in params["options"]:
@@ -254,12 +339,88 @@ proc buildPermissionRequestPayload*(params: JsonNode): tuple[title: string, opti
         "name": opt{"name"}.getStr(opt{"optionId"}.getStr("")),
         "kind": opt{"kind"}.getStr("")
       })
-  result.title = params{"toolCall"}{"title"}.getStr("")
+  result.optionsJson = $opts
+  let tc = params{"toolCall"}
+  result.title = tc{"title"}.getStr("")
   if result.title.len == 0:
     result.title = params{"permissionType"}.getStr("")
   if result.title.len == 0:
     result.title = "Tool permission"
-  result.optionsJson = $opts
+  result.kind = tc{"kind"}.getStr(params{"permissionType"}.getStr(""))
+
+  var lines: seq[string] = @[]
+  var shownRawKeys: seq[string] = @[]
+  let rawInput = if tc != nil: tc{"rawInput"} else: nil
+  if rawInput != nil and rawInput.kind == JString and rawInput.getStr().len > 0:
+    lines.add(rawInput.getStr())
+  elif rawInput != nil and rawInput.kind == JObject:
+    let cmdNode = (if rawInput.hasKey("command"): rawInput{"command"} else: rawInput{"cmd"})
+    if cmdNode != nil:
+      if cmdNode.kind == JString and cmdNode.getStr().len > 0:
+        lines.add("$ " & cmdNode.getStr())
+        shownRawKeys.add("command")
+        shownRawKeys.add("cmd")
+      elif cmdNode.kind == JArray:
+        var parts: seq[string] = @[]
+        for p in cmdNode:
+          if p.kind == JString: parts.add(p.getStr())
+        if parts.len > 0:
+          lines.add("$ " & parts.join(" "))
+          shownRawKeys.add("command")
+    for pathKey in ["file_path", "filePath", "path"]:
+      let pNode = rawInput{pathKey}
+      if pNode != nil and pNode.kind == JString and pNode.getStr().len > 0:
+        lines.add("Path: " & pNode.getStr())
+        shownRawKeys.add(pathKey)
+    for urlKey in ["url", "query"]:
+      let uNode = rawInput{urlKey}
+      if uNode != nil and uNode.kind == JString and uNode.getStr().len > 0:
+        lines.add(urlKey.capitalizeAscii() & ": " & uNode.getStr())
+        shownRawKeys.add(urlKey)
+    if lines.len == 0:
+      let compact = $rawInput
+      lines.add(if compact.len > 3000: compact.substr(0, 3000) & "..." else: compact)
+    elif rawInput.len > shownRawKeys.len:
+      # Include remaining fields (e.g. timeout, cwd, description) compactly.
+      var extra = newJObject()
+      for k, v in rawInput:
+        if k notin shownRawKeys:
+          extra[k] = v
+      let extraStr = $extra
+      if extraStr.len <= 1000:
+        lines.add(extraStr)
+
+  if tc != nil and tc.hasKey("locations") and tc["locations"].kind == JArray:
+    for loc in tc["locations"]:
+      let p = loc{"path"}.getStr("")
+      if p.len > 0:
+        let ln = loc{"line"}.getInt(0)
+        lines.add("Location: " & (if ln > 0: p & ":" & $ln else: p))
+
+  if tc != nil and tc.hasKey("content") and tc["content"].kind == JArray:
+    for item in tc["content"]:
+      let t = item{"type"}.getStr("")
+      if t == "diff":
+        let p = item{"path"}.getStr("")
+        if p.len > 0: lines.add("Diff: " & p)
+        let oldT = item{"oldText"}.getStr("")
+        let newT = item{"newText"}.getStr("")
+        var oldLines = oldT.split('\n')
+        if oldLines.len > 12: oldLines = oldLines[0 ..< 12] & @["..."]
+        var newLines = newT.split('\n')
+        if newLines.len > 20: newLines = newLines[0 ..< 20] & @["..."]
+        for l in oldLines:
+          if l.len > 0: lines.add("- " & l)
+        for l in newLines:
+          if l.len > 0: lines.add("+ " & l)
+      elif t == "content":
+        let txt = item{"content"}{"text"}.getStr("")
+        if txt.len > 0:
+          lines.add(if txt.len > 2000: txt.substr(0, 2000) & "..." else: txt)
+
+  result.detail = lines.join("\n")
+  if result.detail.len > 6000:
+    result.detail = result.detail.substr(0, 6000) & "\n..."
 
 proc resolvePermission(t: AIThread, params: JsonNode): JsonNode =
   ## Ask connected phones (when remote approval is enabled) and fall back to the
@@ -271,7 +432,7 @@ proc resolvePermission(t: AIThread, params: JsonNode): JsonNode =
     let pid = t.permCounter
     let meta = buildPermissionRequestPayload(params)
     t.sendResponse(AIMessage(kind: amkPermissionRequest, permId: pid,
-      toolTitle: meta.title, text: meta.optionsJson))
+      toolTitle: meta.title, toolKind: meta.kind, permDetail: meta.detail, text: meta.optionsJson))
 
     const MaxWaitMs = 90000
     var waitedMs = 0
@@ -321,8 +482,18 @@ proc handleAgentRequest(t: AIThread, p: Process, j: JsonNode) =
       sendJsonRpcError(p, reqId, -32000, "Access denied: path outside workspace")
     elif fileExists(absPath):
       try:
-        let content = readFile(absPath)
-        sendJsonRpcResponse(p, reqId, %*{"text": content})
+        let size = getFileSize(absPath)
+        if size > MaxFileReadSize:
+          sendJsonRpcError(p, reqId, -32000, "File too large (max " & $MaxFileReadSize & " bytes)")
+        else:
+          let line = if params.hasKey("line") and params["line"].kind == JInt:
+              max(1, params["line"].getInt())
+            else: 1
+          let limit = if params.hasKey("limit") and params["limit"].kind == JInt:
+              params["limit"].getInt()
+            else: 0
+          let content = readFile(absPath)
+          sendJsonRpcResponse(p, reqId, %*{"content": readTextFileSlice(content, line, limit)})
       except CatchableError as e:
         sendJsonRpcError(p, reqId, -32000, "Failed to read file: " & e.msg)
     else:
@@ -416,6 +587,91 @@ proc handleAgentRequest(t: AIThread, p: Process, j: JsonNode) =
         sendJsonRpcError(p, reqId, -32000, "Failed to delete directory: " & e.msg)
     else:
       sendJsonRpcError(p, reqId, -32000, "Directory not found: " & filePath)
+
+  of "terminal/create":
+    let cmd = params{"command"}.getStr("")
+    if cmd.len == 0:
+      sendJsonRpcError(p, reqId, -32000, "terminal/create requires command")
+      return
+    var cmdArgs: seq[string] = @[]
+    if params.hasKey("args") and params["args"].kind == JArray:
+      for a in params["args"]:
+        if a.kind == JString: cmdArgs.add(a.getStr())
+    var workDir = params{"cwd"}.getStr("")
+    if workDir.len == 0 or not dirExists(workDir):
+      workDir = t.workspaceRoot
+    var envTbl = newStringTable()
+    for k, v in envPairs():
+      envTbl[k] = v
+    if params.hasKey("env") and params["env"].kind == JArray:
+      for kv in params["env"]:
+        let k = kv{"name"}.getStr("")
+        if k.len > 0: envTbl[k] = kv{"value"}.getStr("")
+    let maxBytes = if params.hasKey("outputByteLimit") and params["outputByteLimit"].kind == JInt:
+        max(0, params["outputByteLimit"].getInt())
+      else: 1_000_000
+    try:
+      let procHandle = startProcess(cmd, workingDir = workDir, args = cmdArgs,
+        options = {poUsePath, poStdErrToStdOut}, env = envTbl)
+      # ACP has no terminal input method; close stdin so commands reading stdin get EOF.
+      try: procHandle.inputStream().close() except CatchableError: discard
+      inc t.nextTermId
+      let tid = "drift-term-" & $t.nextTermId
+      t.terminals[tid] = AcpTerminal(p: procHandle, output: "", truncated: false, maxBytes: maxBytes)
+      sendJsonRpcResponse(p, reqId, %*{"terminalId": tid})
+    except CatchableError as e:
+      sendJsonRpcError(p, reqId, -32000, "Failed to start terminal: " & e.msg)
+
+  of "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
+    let tid = params{"terminalId"}.getStr("")
+    if not t.terminals.hasKey(tid):
+      sendJsonRpcError(p, reqId, -32000, "Unknown terminal: " & tid)
+      return
+    let term = t.terminals[tid]
+    case rpcMethod
+    of "terminal/output":
+      drainAcpTerminal(term)
+      sendJsonRpcResponse(p, reqId, %*{
+        "output": term.output,
+        "truncated": term.truncated,
+        "exitStatus": terminalExitStatusJson(term)
+      })
+    of "terminal/wait_for_exit":
+      var waitedMs = 0
+      const MaxTermWaitMs = 300_000
+      while waitedMs < MaxTermWaitMs:
+        drainAcpTerminal(term)
+        if terminalExitCode(term) != -1:
+          break
+        if t.shuttingDown.load(moAcquire) or t.cancelFlag.load(moAcquire):
+          try: term.p.terminate() except CatchableError: discard
+          break
+        sleep(20)
+        waitedMs += 20
+      # Drain remaining pipe bytes after process exit.
+      for _ in 0 ..< 20:
+        let before = term.output.len
+        drainAcpTerminal(term)
+        if term.output.len == before:
+          break
+        sleep(5)
+      let code = terminalExitCode(term)
+      sendJsonRpcResponse(p, reqId, %*{
+        "exitCode": (if code == -1: newJNull() else: newJInt(code)),
+        "signal": newJNull()
+      })
+    of "terminal/kill":
+      drainAcpTerminal(term)
+      if terminalExitCode(term) == -1:
+        try: term.p.terminate() except CatchableError: discard
+      sendJsonRpcResponse(p, reqId, newJObject())
+    else:  # terminal/release
+      if terminalExitCode(term) == -1:
+        try: term.p.terminate() except CatchableError: discard
+      drainAcpTerminal(term)
+      try: term.p.close() except CatchableError: discard
+      t.terminals.del(tid)
+      sendJsonRpcResponse(p, reqId, newJObject())
 
   of "tools/list":
     let tools = %*[
@@ -655,10 +911,13 @@ proc parseAcpSessionModels*(modelsNode: JsonNode):
   result.found = result.options.len > 0
 
 proc parseAcpImageCapSupported*(initResult: JsonNode): bool =
+  ## ACP v1 InitializeResponse carries `agentCapabilities` (older drafts used
+  ## `capabilities`); check spec field first and keep fallback for compatibility.
   if initResult == nil or initResult.kind != JObject: return false
-  if not initResult.hasKey("capabilities"): return false
-  let caps = initResult["capabilities"]
-  if caps.kind != JObject or not caps.hasKey("promptCapabilities"): return false
+  var caps: JsonNode = nil
+  if initResult.hasKey("agentCapabilities"): caps = initResult["agentCapabilities"]
+  elif initResult.hasKey("capabilities"): caps = initResult["capabilities"]
+  if caps.isNil or caps.kind != JObject or not caps.hasKey("promptCapabilities"): return false
   let pc = caps["promptCapabilities"]
   if pc.kind != JObject or not pc.hasKey("image"): return false
   result = pc["image"].getBool(false)
@@ -776,6 +1035,38 @@ proc acpToolOutputText*(node: JsonNode): string =
   else:
     discard
 
+proc parseAcpModeState*(modes: JsonNode):
+    tuple[found: bool, currentModeId: string, options: seq[AcpModeOption]] =
+  if modes.isNil or modes.kind != JObject: return
+  result.currentModeId = modes{"currentModeId"}.getStr("")
+  let avail = modes{"availableModes"}
+  if avail.isNil or avail.kind != JArray: return
+  for m in avail:
+    let mid = m{"id"}.getStr("")
+    if mid.len == 0: continue
+    var label = m{"name"}.getStr("")
+    if label.len == 0: label = mid
+    result.options.add(AcpModeOption(id: mid, label: label,
+      description: m{"description"}.getStr("")))
+  result.found = result.options.len > 0
+
+proc formatTokenCount(n: int): string =
+  if n >= 1_000_000: result = $(float(n) / 1_000_000.0).formatFloat(ffDecimal, 1) & "M"
+  elif n >= 1_000: result = $(float(n) / 1_000.0).formatFloat(ffDecimal, 1) & "k"
+  else: result = $n
+
+proc formatAcpUsage*(used, size: int, costAmount = 0.0, currency = ""): string =
+  var parts: seq[string] = @[]
+  if size > 0:
+    let pct = min(100, max(0, int(used * 100 div max(1, size))))
+    parts.add("上下文 " & formatTokenCount(used) & " / " & formatTokenCount(size) & " (" & $pct & "%)")
+  elif used > 0:
+    parts.add("已用 token " & formatTokenCount(used))
+  if costAmount > 0:
+    let cur = if currency.len == 0: "USD" else: currency
+    parts.add(if cur == "USD": "$" & $costAmount.formatFloat(ffDecimal, 3) else: $costAmount.formatFloat(ffDecimal, 2) & " " & cur)
+  result = parts.join(" · ")
+
 proc parseAcpSessionUpdate*(update: JsonNode, cancelled: bool): seq[AIMessage] =
   ## Pure translation of an ACP session/update payload into AIMessage events.
   if update.isNil or update.kind != JObject:
@@ -826,6 +1117,29 @@ proc parseAcpSessionUpdate*(update: JsonNode, cancelled: bool): seq[AIMessage] =
     let modelId = update{"modelId"}.getStr("")
     if modelId.len > 0:
       result.add(AIMessage(kind: amkModelChanged, text: modelId))
+  of "current_mode_update":
+    let modeId = update{"currentModeId"}.getStr("")
+    if modeId.len > 0:
+      result.add(AIMessage(kind: amkModeChanged, text: modeId))
+  of "available_commands_update":
+    var cmds = newJArray()
+    if update.hasKey("availableCommands") and update["availableCommands"].kind == JArray:
+      for c in update["availableCommands"]:
+        let nm = c{"name"}.getStr("")
+        if nm.len == 0: continue
+        cmds.add(%*{"name": nm, "description": c{"description"}.getStr("")})
+    result.add(AIMessage(kind: amkCommandsChanged, text: $cmds))
+  of "usage_update":
+    let used = update{"used"}.getInt(0)
+    let size = update{"size"}.getInt(0)
+    var cost = 0.0
+    var cur = ""
+    if update.hasKey("cost") and update["cost"].kind == JObject:
+      cost = update["cost"]{"amount"}.getFloat(0.0)
+      cur = update["cost"]{"currency"}.getStr("")
+    let label = formatAcpUsage(used, size, cost, cur)
+    if label.len > 0:
+      result.add(AIMessage(kind: amkUsageUpdate, text: label))
   else:
     discard
 
@@ -840,6 +1154,9 @@ proc handleAgentJson(t: AIThread, p: Process, j: JsonNode,
     elif j["id"].getInt() == pendingTurnId:
       pendingTurnId = -1
       if not cancelled:
+        let stopReason = j["result"]{"stopReason"}.getStr("")
+        if stopReason in ["max_tokens", "max_turn_requests", "refusal"]:
+          t.sendResponse(AIMessage(kind: amkThinking, text: "\n[Turn stopped: " & stopReason & "]\n"))
         t.sendResponse(AIMessage(kind: amkResponseDone))
   elif j.hasKey("error") and j.hasKey("id"):
     if j["id"].getInt() == pendingTurnId:
@@ -865,6 +1182,8 @@ proc cancelAndDrainTurn(t: AIThread, p: Process,
   ## ACP agents (notably OpenCode) reject a new prompt until the cancelled turn
   ## has terminated. Reads through `lineBuffer` so partial JSON lines and agent
   ## requests are never discarded mid-frame.
+  if t.terminals.len > 0:
+    closeAcpTerminals(t, killRunning = true)
   if pendingTurnId < 0 or sessionId.len == 0:
     pendingTurnId = -1
     cancelled = false
@@ -924,6 +1243,14 @@ proc emitModelsFromSessionResult(t: AIThread, payload: JsonNode): string =
                                text: parsed.currentValue, configId: ""))
       return parsed.currentValue
   return ""
+
+proc emitModesFromSessionResult(t: AIThread, payload: JsonNode) =
+  if payload.isNil or payload.kind != JObject: return
+  if payload.hasKey("modes"):
+    let parsed = parseAcpModeState(payload["modes"])
+    if parsed.found:
+      t.sendResponse(AIMessage(kind: amkModesChanged,
+        modeOptions: parsed.options, text: parsed.currentModeId))
 
 proc callAcpRpc(t: AIThread, p: Process, readerChan: SPSChannel[string],
                 lineBuffer: var string, nextId: var int,
@@ -1910,6 +2237,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
 
   template bail(msg: string) =
     t.sendResponse(AIMessage(kind: amkError, error: msg))
+    closeAcpTerminals(t, killRunning = true)
     shutdownAIProcess(p, readerChan, readerThread)
     return
 
@@ -1918,7 +2246,11 @@ proc aiThreadProc(t: AIThread) {.thread.} =
   # --- Initialize ---
   nextId = sendJsonRpc(p, nextId, "initialize", %*{
     "protocolVersion": 1,
-    "clientInfo": {"name": "drift", "version": "0.2.2"}
+    "clientCapabilities": {
+      "fs": {"readTextFile": true, "writeTextFile": true},
+      "terminal": true
+    },
+    "clientInfo": {"name": "drift", "title": "Drift", "version": "0.2.2"}
   })
 
   var initDone = false
@@ -1951,6 +2283,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
   var lastModelValue = ""
   var lastModelConfigId = ""
   discard emitModelsFromSessionResult(t, initialSession.payload)
+  emitModesFromSessionResult(t, initialSession.payload)
 
   # --- Main loop ---
   while true:
@@ -2006,6 +2339,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
         sessionId = fresh.sessionId
         sessionDone = true
         let reportedModel = emitModelsFromSessionResult(t, fresh.payload)
+        emitModesFromSessionResult(t, fresh.payload)
         if lastModelValue.len > 0 and reportedModel != lastModelValue:
           let re = applyAcpModelSelection(t, p, readerChan, lineBuffer, nextId,
             sessionId, sessionDone, pendingTurnId, cancelled, lastModelValue, lastModelConfigId)
@@ -2021,11 +2355,21 @@ proc aiThreadProc(t: AIThread) {.thread.} =
         else:
           t.sendResponse(AIMessage(kind: amkModelError,
             error: "Failed to switch model: " & switched.error))
+      of amkSetMode:
+        let modeRes = callAcpRpc(t, p, readerChan, lineBuffer, nextId,
+          sessionId, sessionDone, pendingTurnId, cancelled, "session/set_mode",
+          %*{"sessionId": sessionId, "modeId": reqMsg.text})
+        if modeRes.error.len == 0:
+          t.sendResponse(AIMessage(kind: amkModeChanged, text: reqMsg.text))
+        else:
+          t.sendResponse(AIMessage(kind: amkThinking,
+            text: "\n[Mode switch failed] " & modeRes.error & "\n"))
       of amkCancel:
         cancelAndDrainTurn(t, p, readerChan, lineBuffer, sessionId, sessionDone,
                            pendingTurnId, cancelled)
         t.sendResponse(AIMessage(kind: amkCancel))
       of amkShutdown:
+        closeAcpTerminals(t, killRunning = true)
         shutdownAIProcess(p, readerChan, readerThread)
         return
       else:
@@ -2040,6 +2384,7 @@ proc aiThreadProc(t: AIThread) {.thread.} =
 
     sleep(1)
 
+  closeAcpTerminals(t, killRunning = true)
   shutdownAIProcess(p, readerChan, readerThread)
 
 # ---------------------------------------------------------------------------
@@ -2056,6 +2401,7 @@ proc newAIThread*(config: AppConfig = defaultConfig();
     reqChan: newSPSChannel[AIMessage](64),
     respChan: newSPSChannel[AIMessage](512),
     permChan: newSPSChannel[AIMessage](32),
+    terminals: initTable[string, AcpTerminal](),
     workspaceRoot: root,
     config: config
   )
@@ -2108,6 +2454,9 @@ proc replyPermission*(t: AIThread, permId: int, optionId: string) =
 
 proc setRemoteApproval*(t: AIThread, enabled: bool) =
   t.remoteApproval.store(enabled, moRelease)
+
+proc setAcpMode*(t: AIThread, modeId: string) =
+  sendOrWarn(t.reqChan, AIMessage(kind: amkSetMode, text: modeId), "setAcpMode")
 
 proc togglePlanMode*(t: AIThread) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkTogglePlanMode), "togglePlanMode")

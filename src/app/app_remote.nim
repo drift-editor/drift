@@ -157,6 +157,12 @@ proc buildAgentModelJson(app: App): JsonNode =
     if a.id == "custom" and app.config.aiCommand.len == 0:
       continue
     agents.add(%*{"id": a.id, "label": a.label, "current": a.id == app.config.aiAgent})
+  var modesArr = newJArray()
+  var modeLabel = ""
+  for m in app.acpModes:
+    modesArr.add(%*{"id": m.id, "label": m.label, "description": m.description})
+    if m.id == app.acpCurrentModeId:
+      modeLabel = m.label
   result = %*{
     "type": "agentModel",
     "currentAgent": app.config.aiAgent,
@@ -165,7 +171,10 @@ proc buildAgentModelJson(app: App): JsonNode =
     "isBuiltin": isBuiltin,
     "modelLabel": modelLabel,
     "modelLoading": (not isBuiltin and not app.acpModelsReported and app.acpModelOptions.len == 0),
-    "models": models
+    "models": models,
+    "modes": modesArr,
+    "currentModeId": app.acpCurrentModeId,
+    "modeLabel": modeLabel
   }
 
 proc pushAgentModel(app: App, targetClientId: string = "") =
@@ -189,6 +198,13 @@ proc sendRemoteSnapshot(app: App, targetClientId: string) =
   }
   pushRemoteJson(app, w, targetClientId)
   pushAgentModel(app, targetClientId)
+  if app.acpCommandsJson.len > 0:
+    var cmdArr = newJArray()
+    try: cmdArr = parseJson(app.acpCommandsJson)
+    except CatchableError: discard
+    pushRemoteJson(app, %*{"type": "ai.commands", "commands": cmdArr}, targetClientId)
+  if app.acpUsageText.len > 0:
+    pushRemoteJson(app, %*{"type": "ai.usage", "text": app.acpUsageText}, targetClientId)
 
 
 proc relPathInWorkspace(root, path: string): string =
@@ -403,6 +419,11 @@ proc pollRemoteBridge(app: App) =
         let pid = j.getOrDefault("permId").getInt()
         let optId = j.getOrDefault("optionId").getStr()
         app.aiThread.replyPermission(pid, optId)
+    of "select.mode":
+      if app.aiThread != nil:
+        let modeVal = j.getOrDefault("value").getStr()
+        if modeVal.len > 0:
+          app.aiThread.setAcpMode(modeVal)
     of "projects.list":
       pushRemoteJson(app, %*{"type": "projects.list", "items": buildRemoteProjectsJson(app)},
                      msg.clientId)
