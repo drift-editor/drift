@@ -788,7 +788,7 @@ proc render*(panel: GitPanel, bounds: Rect, font: Font) =
     fillRect(rect(inputBounds.x + inputBounds.w - 1, inputBounds.y, 1, inputBounds.h), inputBorderColor)
 
     # Message text
-    let msg = if panel.commitMessage.len > 0: panel.commitMessage else: "Message (Ctrl+Enter to commit)"
+    let msg = if panel.commitMessage.len > 0: panel.commitMessage else: "Ctrl+Enter to commit"
     let msgColor = if panel.commitMessage.len > 0: textC else: textMuted
     discard drawText(font, inputBounds.x + 8, inputBounds.y + 10, msg, msgColor, color(0, 0, 0, 0))
 
