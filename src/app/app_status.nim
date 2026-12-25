@@ -113,6 +113,12 @@ proc updateStatus(app: App) =
       app.statusBar.encodingIndex = 1
       app.statusBar.lineEndingIndex = 2
 
+  var remoteIdx = -1
+  if terminalIdx >= 0:
+    rightSections.insert("", terminalIdx)
+    remoteIdx = terminalIdx
+    terminalIdx += 1
+
   var rightTextParts: seq[string]
   for s in rightSections:
     if s.len > 0:
@@ -132,6 +138,10 @@ proc updateStatus(app: App) =
     if terminalIdx >= 0:
       app.statusBar.rightIcons[terminalIdx] = iiTerminal
       app.statusBar.rightCompact[terminalIdx] = true
+    if remoteIdx >= 0:
+      app.statusBar.rightIcons[remoteIdx] = iiDeviceMobile
+      app.statusBar.rightCompact[remoteIdx] = true
+      app.statusBar.remoteIndex = remoteIdx
     app.statusBar.rightColors = @[]
     for _ in 0 ..< rightSections.len:
       app.statusBar.rightColors.add(color(0, 0, 0, 0))
@@ -143,6 +153,12 @@ proc updateStatus(app: App) =
     app.lastStatusText = statusText
     app.lastCurrentLine = currLine
     app.lastCurrentCol = currCol
+
+  app.statusBar.remoteStatusColor =
+    if app.remoteServer != nil and app.remoteServer.isRunning():
+      currentTheme.getColor(tcSuccess)
+    else:
+      color(0, 0, 0, 0)
 
   # Diagnostic summary section (always updated since counts change independently)
   let errCount = app.diagPanel.store.errorCount()
@@ -207,6 +223,9 @@ proc aiSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
 
 proc terminalSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
   sectionBoundsAtIndex(app, statusBounds, app.statusBar.terminalIndex)
+
+proc remoteSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
+  sectionBoundsAtIndex(app, statusBounds, app.statusBar.remoteIndex)
 
 
 proc pushClipboardHistory*(app: App, text: string) =

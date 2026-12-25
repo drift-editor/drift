@@ -112,6 +112,11 @@ template initCommands*(app: untyped): untyped =
         app.sidebarVisible = true
         app.refreshGitPanelNow()
 
+    app.commands.register("remote.showConnection") do ():
+      app.openRemoteDialog()
+    app.commands.register("remote.toggle") do ():
+      app.toggleRemoteServer()
+
     app.commands.register("view.toggleOutline") do ():
       app.showOutlinePanel = not app.showOutlinePanel
       if app.showOutlinePanel:

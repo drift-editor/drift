@@ -210,6 +210,8 @@ proc updateActiveInteraction(app: App; e: Event; layout: AppLayout;
 proc handleOverlayInput(app: App; e: Event; layout: AppLayout): bool =
   ## Overlays are stacked by visual priority (topmost first). They are managed
   ## here, not duplicated in the node tree.
+  if app.remoteDialog != nil and app.remoteDialog.isVisible and
+     app.remoteDialog.handleInput(e): return true
   if app.inputDialog != nil and app.inputDialog.isVisible and
      app.inputDialog.handleInput(e): return true
   if app.modelSelectDialog != nil and app.modelSelectDialog.isVisible and

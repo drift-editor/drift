@@ -41,10 +41,16 @@ type
     label*: string        ## Display name
     description*: string
 
+  AcpImagePart* = object
+    mimeType*: string
+    data*: string         ## base64-encoded image bytes
+
   AIMessage* = object
     kind*: AIMessageKind
     text*: string
     error*: string
+    images*: seq[AcpImagePart]
+    imagePaths*: seq[string]
     configId*: string
     modelOptions*: seq[AcpModelOption]
     previewPath*: string    ## For amkEditPreview: the file path
@@ -565,6 +571,34 @@ proc parseAcpSessionModels*(modelsNode: JsonNode):
     result.options.add(AcpModelOption(value: value, label: label,
                                       description: item{"description"}.getStr("")))
   result.found = result.options.len > 0
+
+proc parseAcpImageCapSupported*(initResult: JsonNode): bool =
+  if initResult == nil or initResult.kind != JObject: return false
+  if not initResult.hasKey("capabilities"): return false
+  let caps = initResult["capabilities"]
+  if caps.kind != JObject or not caps.hasKey("promptCapabilities"): return false
+  let pc = caps["promptCapabilities"]
+  if pc.kind != JObject or not pc.hasKey("image"): return false
+  result = pc["image"].getBool(false)
+
+proc buildAcpPromptBlocks*(text: string, images: seq[AcpImagePart],
+                           allowImage: bool): JsonNode {.gcsafe.} =
+  result = newJArray()
+  result.add(%*{"type": "text", "text": text})
+  if allowImage:
+    for img in images:
+      if img.data.len > 0:
+        result.add(%*{"type": "image", "data": img.data, "mimeType": img.mimeType})
+
+proc textWithImageFallback*(text: string, imagePaths: seq[string]): string {.gcsafe.} =
+  result = text
+  if imagePaths.len == 0:
+    return
+  if result.len == 0:
+    result = "Please look at and analyze the attached image(s)."
+  result.add("\n\n[User attached image file(s) saved locally; please view them:]")
+  for p in imagePaths:
+    result.add("\n- " & p)
 
 proc createAcpSession(p: Process; readerChan: SPSChannel[string];
                       lineBuffer: var string; nextId: var int;
@@ -1748,11 +1782,13 @@ proc aiThreadProc(t: AIThread) {.thread.} =
 
   var initDone = false
   var steeringSupported = false
+  var imageCapSupported = false
   while not initDone:
     drainReader(readerChan, lineBuffer):
       if j.hasKey("result") and j.hasKey("id"):
         initDone = true
         steeringSupported = parseAcpSteeringSupported(j["result"])
+        imageCapSupported = parseAcpImageCapSupported(j["result"])
         t.isReady.store(true, moRelease)
         t.sendResponse(AIMessage(kind: amkReady))
       elif j.hasKey("error") and j.hasKey("id"):
@@ -1790,7 +1826,9 @@ proc aiThreadProc(t: AIThread) {.thread.} =
             sessionId, sessionDone, pendingTurnId, cancelled,
             "_session/steering",
             %*{"sessionId": sessionId,
-               "prompt": [{"type": "text", "text": reqMsg.text}]},
+               "prompt": buildAcpPromptBlocks(
+                 if imageCapSupported: reqMsg.text else: textWithImageFallback(reqMsg.text, reqMsg.imagePaths),
+                 reqMsg.images, imageCapSupported)},
             timeoutSec = 5.0)
           if sr.error.len == 0 and sr.result != nil and sr.result.kind == JObject:
             let outcome = sr.result{"outcome"}.getStr("")
@@ -1809,7 +1847,9 @@ proc aiThreadProc(t: AIThread) {.thread.} =
           let reqId = nextId
           nextId = sendJsonRpc(p, nextId, "session/prompt", %*{
             "sessionId": sessionId,
-            "prompt": [{"type": "text", "text": reqMsg.text}]
+            "prompt": buildAcpPromptBlocks(
+              if imageCapSupported: reqMsg.text else: textWithImageFallback(reqMsg.text, reqMsg.imagePaths),
+              reqMsg.images, imageCapSupported)
           })
           pendingTurnId = reqId
           cancelled = false
@@ -1899,6 +1939,13 @@ proc sendOrWarn[T](c: SPSChannel[T], msg: T, name: string) =
 
 proc sendMessage*(t: AIThread, text: string) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkSendMessage, text: text), "sendMessage")
+
+proc sendMessageWithImages*(t: AIThread, text: string, images: seq[AcpImagePart],
+                            imagePaths: seq[string] = @[]) =
+  ## Send a prompt with optional image payloads (native ACP image blocks when
+  ## supported; otherwise callers can rely on imagePaths text fallback).
+  sendOrWarn(t.reqChan, AIMessage(kind: amkSendMessage, text: text,
+    images: images, imagePaths: imagePaths), "sendMessage")
 
 proc newSession*(t: AIThread) =
   sendOrWarn(t.reqChan, AIMessage(kind: amkNewSession), "newSession")

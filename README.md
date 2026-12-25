@@ -20,6 +20,10 @@ A lightweight IDE/text editor written in Nim, built on [uirelays](https://github
 
 ![Side-by-side diff view](./screenshots/diff-view.png)
 
+**Phone Remote Access**
+
+![Phone remote access](./screenshots/phone-remote.png)
+
 ## Features
 
 - **Fast & Lightweight**: Minimal dependencies, quick startup
@@ -37,6 +41,7 @@ A lightweight IDE/text editor written in Nim, built on [uirelays](https://github
 - **Markdown Preview**: Live GFM preview in current pane or to the side, with tables, task lists, code blocks, images and links
 - **Sticky Scroll**: Floating parent-scope headers while scrolling
 - **Notifications**: In-app toast notifications
+- **Phone Remote Access**: QR-paired mobile web companion over chronos WebSocket for AI chat, agent/model switching, image attachments, and local project switching
 
 ## Architecture
 

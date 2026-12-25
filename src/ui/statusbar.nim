@@ -27,6 +27,8 @@ type
     dapIndex*: int            ## -1 = not present
     aiIndex*: int             ## -1 = not present
     terminalIndex*: int       ## -1 = not present
+    remoteIndex*: int         ## -1 = not present
+    remoteStatusColor*: Color ## dot on remote icon; alpha 0 = hidden
     lineEndingIndex*: int     ## -1 = not present
     encodingIndex*: int       ## -1 = not present
     rightSectionBounds*: seq[Rect]  ## computed during render, parallel to rightSections
@@ -36,7 +38,8 @@ proc newStatusBar*(): StatusBar =
             rightIcons: @[], rightColors: @[], rightCompact: @[],
             lspStatusColor: color(0, 0, 0, 0),
             hoverRightIndex: -1, activeRightIndex: -1, lspIndex: -1, dapIndex: -1,
-            aiIndex: -1, terminalIndex: -1, lineEndingIndex: -1, encodingIndex: -1)
+            aiIndex: -1, terminalIndex: -1, remoteIndex: -1,
+            remoteStatusColor: color(0, 0, 0, 0), lineEndingIndex: -1, encodingIndex: -1)
 
 proc rightSectionWidth*(bar: StatusBar; font: Font; i: int): int =
   ## Width of right section i, including its icon and (for the LSP section)
@@ -115,6 +118,8 @@ proc render*(bar: StatusBar, font: Font, bounds: Rect) =
 
     if compact:
       drawIcon(icon, x + (sectionW - 16) div 2, iconY)
+      if i == bar.remoteIndex and bar.remoteStatusColor.a > 0:
+        fillStatusDot(x + sectionW div 2 + 7, iconY + 2, 3, bar.remoteStatusColor)
     else:
       let iconX = x + SectionPadding
       if icon != iiNone:

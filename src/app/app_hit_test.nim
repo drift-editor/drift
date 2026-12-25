@@ -172,7 +172,7 @@ proc classifyNodeHit(app: App; layout: AppLayout; editorLayout: EditorLayout;
   if id in ["titleBarButtons", "editorActions"]:
     return HitTarget(kind: hkControl, nodeId: id, bounds: node.bounds,
                      cursor: curHand, interactive: true)
-  if id in ["aiSection", "lspSection", "branchSection", "diagSection",
+  if id in ["aiSection", "lspSection", "remoteSection", "branchSection", "diagSection",
             "lineEndingSection", "encodingSection", "terminalSection"]:
     return HitTarget(kind: hkStatusSection, nodeId: id, bounds: node.bounds,
                      cursor: curHand, interactive: true)

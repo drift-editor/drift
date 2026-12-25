@@ -5,9 +5,9 @@ import uirelays
 import chronos
 import ../widgets/[synedit, terminal]
 import ../widgets/theme as synTheme
-import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, outline_panel, model_select_dialog, completion]
+import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, outline_panel, remote_dialog, model_select_dialog, completion]
 import explorer_context
-import ../services/[lsp_thread, lsp_client, ai_thread, ai_model_detector, builtin_ai]
+import ../services/[lsp_thread, lsp_client, ai_thread, ai_model_detector, builtin_ai, remote_server, remote_runner]
 import ../services/dap_thread
 import ../services/git as gitcmd
 import ../core/types
@@ -108,6 +108,8 @@ type
     branchMenu: ContextMenu
     inputDialog: InputDialog
     modelSelectDialog: ModelSelectDialog
+    remoteDialog: RemoteDialog
+    remoteServer: RemoteServer
     welcomeScreen: WelcomeScreen
     fileWatcher: FileWatcher
     tooltip: Tooltip
@@ -374,6 +376,8 @@ proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
     # selection), honoring chips the user removed above the composer.
     app.refreshAiContextChips()
     sendAiPrompt(app.buildAiPrompt(text))
+    if app.remoteServer != nil and app.remoteServer.isRunning():
+      app.remoteServer.pushRemoteOutbound($(%*{"type": "ai.user", "text": text}))
   let startNewChat = proc() =
     if app.aiThread != nil:
       app.aiThread.newSession()
@@ -465,6 +469,9 @@ include app_editor
 include app_hit_test
 include app_cursors
 include app_interaction
+
+proc toggleRemoteServer(app: App)
+proc openRemoteDialog(app: App)
 
 # Forward declarations for public API procs defined after init.
 proc openFile*(app: App, path: string): bool
@@ -665,6 +672,9 @@ proc init*(app: App) =
   app.branchMenu = newContextMenu(app.uiFont)
   app.inputDialog = newInputDialog("", "", app.uiFont)
   app.modelSelectDialog = newModelSelectDialog(app.uiFont)
+  app.remoteServer = newRemoteServer()
+  app.remoteDialog = newRemoteDialog(app.uiFont)
+  app.remoteDialog.onToggleServer = proc() = app.toggleRemoteServer()
 
   # Welcome screen
   app.welcomeScreen = newWelcomeScreen()
@@ -925,6 +935,8 @@ proc stepWordIndex(app: App) =
       discard app.words.indexSlice(b.ed, app.buffers[i].wordIdx)
       break
 
+include app_remote
+
 proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
   # Command system init (done here so template can see all app procs)
   initCommands(app)
@@ -1007,6 +1019,10 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
 
     if app.sidebarVisible and app.showOutlinePanel:
       app.pollOutlineSymbols()
+
+    app.pollRemoteBridge()
+    if app.remoteDialog != nil and app.remoteDialog.isVisible:
+      app.refreshRemoteDialog()
 
     # Sidebar
     if app.sidebarVisible:
@@ -1315,8 +1331,10 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         stderr.writeLine("[app] AI thread ready")
       of amkResponseChunk:
         app.aiPanel.appendText(resp.text)
+        pushAiToRemote(app, %*{"type": "ai.chunk", "text": resp.text})
       of amkResponseDone:
         app.aiPanel.finalizeMessage()
+        pushAiToRemote(app, %*{"type": "ai.done"})
       of amkThinking:
         app.aiPanel.appendThinking(resp.text)
       of amkFileChanged:
@@ -1333,18 +1351,21 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       of amkCancel:
         app.aiPanel.finalizeMessage()
         app.aiPanel.isStreaming = false
+        pushAiToRemote(app, %*{"type": "ai.done"})
       of amkModelsChanged:
         app.acpModelOptions = resp.modelOptions
         app.acpModelConfigId = resp.configId
         app.acpCurrentModelValue = resp.text
         app.acpModelsReported = true
         app.refreshAiIdentity()
+        pushAgentModel(app)
         if app.pendingAcpModelPicker:
           app.pendingAcpModelPicker = false
           app.showAcpModelDialog()
       of amkModelChanged:
         app.acpCurrentModelValue = resp.text
         app.refreshAiIdentity()
+        pushAgentModel(app)
       of amkModelError:
         app.pendingAcpModelPicker = false
         discard app.notificationManager.error(resp.error)
@@ -1353,11 +1374,15 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         app.aiPanel.appendText("Error: " & resp.error)
         app.aiPanel.finalizeMessage()
         discard app.notificationManager.error("AI: " & resp.error)
+        pushAiToRemote(app, %*{"type": "ai.error", "message": resp.error})
+        pushAiToRemote(app, %*{"type": "ai.done"})
       of amkError:
         stderr.writeLine("[app] AI error: " & resp.error)
         app.aiPanel.appendText("Error: " & resp.error)
         app.aiPanel.finalizeMessage()
         app.aiPanel.isStreaming = false
+        pushAiToRemote(app, %*{"type": "ai.error", "message": resp.error})
+        pushAiToRemote(app, %*{"type": "ai.done"})
         discard app.notificationManager.error("AI: " & resp.error)
         # Thread has exited or is unusable; clear it so the next send creates a fresh one.
         app.aiThread = nil
@@ -1481,6 +1506,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     app.dialogManager.render(app.width, app.height)
     app.inputDialog.render(app.width, app.height)
     app.modelSelectDialog.render(app.width, app.height)
+    app.remoteDialog.render(app.width, app.height)
     app.contextMenu.render()
     app.lspMenu.render()
     app.branchMenu.render()
@@ -1503,6 +1529,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
       running = false
 
 proc cleanup*(app: App) =
+  if app.remoteServer != nil:
+    app.remoteServer.stop()
   closeWatcher(app.fileWatcher)
   stopAccessingAllSecurityScopedResources()
   if app.aiThread != nil:

@@ -77,6 +77,10 @@ template registerPaletteCommands*(app: untyped): untyped =
       if app.showGitPanel:
         app.sidebarVisible = true
         app.refreshGitPanelNow())
+  app.commandPalette.registerCommand("remote.showConnection", "Remote: Show Connection QR", "Show QR code and URL for phone remote access", ccView, "",
+    proc() = app.openRemoteDialog())
+  app.commandPalette.registerCommand("remote.toggle", "Remote: Start or Stop Server", "Start or stop the local server for phone remote access", ccView, "",
+    proc() = app.toggleRemoteServer())
   app.commandPalette.registerCommand("view.toggleOutline", "Toggle Outline", "Show or hide the Outline panel in the sidebar", ccView, "",
     proc() =
       app.showOutlinePanel = not app.showOutlinePanel

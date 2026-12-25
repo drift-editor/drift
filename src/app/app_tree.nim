@@ -301,6 +301,17 @@ template buildEditorRoot*(app, layout): Node =
       true
     statusNode.addChild(terminalNode)
 
+  let remoteBounds = app.remoteSectionBounds(layout.status)
+  if remoteBounds.w > 0:
+    let remoteNode = newNode("remoteSection")
+    remoteNode.bounds = remoteBounds
+    remoteNode.zIndex = 5
+    remoteNode.hitKind = hkStatusSection
+    remoteNode.onMouseDown = proc(n: Node, e: Event): bool =
+      app.openRemoteDialog()
+      true
+    statusNode.addChild(remoteNode)
+
   let lspBounds = app.lspSectionBounds(layout.status)
   if lspBounds.w > 0:
     let lspNode = newNode("lspSection")
