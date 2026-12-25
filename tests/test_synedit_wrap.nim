@@ -9,7 +9,7 @@ import ../src/widgets/[synedit, theme]
 
 const
   GlyphW = 8
-  Ellipsis = "\xE2\x80\xA6"
+  WrapMark = "\xE2\x86\xB5"
 
 var drawn: seq[tuple[x, y: int, text: string]]
 
@@ -49,10 +49,10 @@ proc check(name: string; cond: bool; detail = "") =
     echo "  FAIL  ", name, (if detail.len > 0: "  -- " & detail else: "")
 
 proc text(): string =
-  ## Everything that was drawn, in the order it was drawn, without the marks
+  ## Everything that was drawn, in the order it was drawn, without the arrows
   ## that only say a break happened.
   for d in drawn:
-    if d.text != Ellipsis: result.add d.text
+    if d.text != WrapMark: result.add d.text
 
 proc rows(): int =
   ## How many rows were drawn on.
@@ -71,7 +71,7 @@ proc newMarkdown(): SynEdit =
 
 proc rowStarts(): seq[int] =
   ## Where each row begins: the leftmost thing drawn on it, which for a row a
-  ## line was wrapped onto is the mark that sits at the continuation indent.
+  ## line was wrapped onto is the text at its continuation indent.
   var ys: seq[int] = @[]
   for d in drawn:
     let k = ys.find(d.y)
@@ -99,15 +99,11 @@ block: # the whole of a long line is drawn, not just the part that fits
   check("a long line is drawn to its last character", text() == Prompt & Cmd,
         "'" & text() & "'")
   check("and onto rows of its own", rows() == 3, $rows())
-  check("every break is marked at both ends",
-        drawn.countIt(it.text == Ellipsis) == (rows() - 1) * 2,
-        $drawn.countIt(it.text == Ellipsis))
-  # The mark at the end of a row goes where the space that was kept free for
-  # it is, and this font makes a three-byte glyph three characters wide, so
-  # only the text itself is held to the edge.
-  check("no text is drawn past the right edge",
-        drawn.allIt(it.text == Ellipsis or
-                    it.x + it.text.len * GlyphW <= Area.w))
+  check("every break is marked by one arrow at its end",
+        drawn.countIt(it.text == WrapMark) == rows() - 1,
+        $drawn.countIt(it.text == WrapMark))
+  check("the arrow is drawn where space was kept free for it",
+        drawn.allIt(it.x + it.text.len * GlyphW <= Area.w))
 
 block: # a line that fits is left alone
   var ed = newConsole()
@@ -116,7 +112,7 @@ block: # a line that fits is left alone
   drawn.setLen 0
   discard ed.draw(e, Area, focused = true)
   check("a short line stays on one row", rows() == 1, $rows())
-  check("and gets no marks", not drawn.anyIt(it.text == Ellipsis))
+  check("and gets no marks", not drawn.anyIt(it.text == WrapMark))
 
 block: # the caret is on the wrapped part, and the prompt is at the bottom
   var ed = newConsole()
@@ -151,7 +147,7 @@ block: # text that is not ASCII must not be cut in the middle of a rune
   drawn.setLen 0
   discard ed.draw(e, Area, focused = true)
   check("a forced break falls between runes, not inside one",
-        drawn.allIt(it.text == Ellipsis or it.text.len mod 2 == 0),
+        drawn.allIt(it.text == WrapMark or it.text.len mod 2 == 0),
         drawn.mapIt($it.text.len).join(","))
   check("and all of it is still drawn", text().len == 80, $text().len)
 

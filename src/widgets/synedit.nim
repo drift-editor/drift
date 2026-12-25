@@ -3970,9 +3970,13 @@ proc closeButtonWidth(s: SynEdit): int {.inline.} =
 
 const
   CharBufSize = 80
+  WrapMark = "\xE2\x86\xB5"
+    ## A hooked arrow (`↵`) at the end of a row a line was wrapped on, drawn
+    ## in `lineNumColor` so it reads as chrome and never as source text. The
+    ## continuation row carries only its indent, the way VS Code and
+    ## JetBrains draw soft wraps.
   Ellipsis = "\xE2\x80\xA6"
-    ## Written at both ends of a break, so a line that had to be wrapped is
-    ## not read as two lines that were always there.
+    ## Marks text cut short to fit a single row, never a soft wrap.
 
 type
   DrawBuf = object
@@ -3982,7 +3986,7 @@ type
     cursorDim: Rect
     i, charsLen: int
     font: Font
-    oldX, maxY, lineH, spaceWidth: int
+    oldX, maxY, lineH, spaceWidth, markW: int
     startedWith: int              ## where the line being drawn begins
     chars: array[CharBufSize, char]
     bgs: array[CharBufSize, Color]
@@ -4172,7 +4176,7 @@ proc drawRun(db: var DrawBuf; a, b: int; fg: Color) =
   ## Draw `db.chars[a..b]` at the current position, wrapping if it does not fit.
   if a > b: return
   let ext = db.runExtent(a, b)
-  if db.dim.x + ext.w + db.spaceWidth <= db.dim.w:
+  if db.dim.x + ext.w + db.markW <= db.dim.w:
     # The common case by far: it still fits.
     drawSubtoken(db, a, b, fg, ext)
     db.dim.x += ext.w
@@ -4181,10 +4185,11 @@ proc drawRun(db: var DrawBuf; a, b: int; fg: Color) =
   var critical = false
   while ra <= b:
     # The last character that still fits in what is left of the row, or
-    # `ra - 1` when not even the first one does.
+    # `ra - 1` when not even the first one does. `markW` is kept free at the
+    # right edge in case this row ends in a break.
     var last = ra - 1
     while last < b and
-        db.dim.x + db.spaceWidth + db.runWidth(ra, last + 1) <= db.dim.w:
+        db.dim.x + db.markW + db.runWidth(ra, last + 1) <= db.dim.w:
       inc last
     let wrapping = last < b
     if wrapping: last = db.smartWrap(ra, last, critical)
@@ -4200,7 +4205,8 @@ proc drawRun(db: var DrawBuf; a, b: int; fg: Color) =
       critical = true
     if not wrapping: break
     let rowBg = db.bgs[clamp(last, a, b)]
-    db.dim.x += drawText(db.font, db.dim.x, db.dim.y, Ellipsis, fg, rowBg).w
+    discard drawText(db.font, db.dim.x, db.dim.y, WrapMark,
+                     db.s[].theme.lineNumColor, rowBg)
     db.dim.x = db.oldX
     db.dim.y += db.lineH
     if db.dim.y + db.lineH > db.maxY: break
@@ -4211,8 +4217,6 @@ proc drawRun(db: var DrawBuf; a, b: int; fg: Color) =
       fillRect(rect(db.s[].activeBand.x, db.dim.y, db.s[].activeBand.w,
                     db.lineH), db.s[].activeRowColor)
     db.dim.x += min(db.indentWidth, (db.dim.w - db.oldX) div 2)
-    db.dim.x += drawText(db.font, db.dim.x, db.dim.y, Ellipsis, fg,
-                         db.bgs[clamp(ra, a, b)]).w
 
 proc drawColorChip(db: var DrawBuf; c: Color): int =
   ## Draw the chip at the current position, return the width it occupies.
@@ -4274,6 +4278,7 @@ proc drawTextLine(s: var SynEdit; i: int; dim: var Rect; blink: bool): int =
   db.startedWith = i
   db.lineH = fontLineSkip(db.font)
   db.spaceWidth = textWidth(db.font, " ")
+  db.markW = measureText(db.font, WrapMark).w
   db.tempStr = ""
 
   block outerLoop:
