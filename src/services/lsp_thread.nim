@@ -2,6 +2,7 @@ import std/[options, json, os, monotimes, tables]
 import std/atomics
 import ../channel_spsc
 import chronos
+from uirelays/input import inputRelays
 import lsp_client
 import ../core/types
 
@@ -46,8 +47,15 @@ type
     isReady*: Atomic[bool]
 
 proc sendResponse(t: LSPThread, msg: LSPMessage) {.inline.} =
-  if not t.respChan.isClosed and not channel_spsc.trySend(t.respChan, msg):
-    stderr.writeLine("[lsp-thread] WARNING: dropped response, channel full (kind=" & $msg.kind & ")")
+  if not t.respChan.isClosed:
+    if channel_spsc.trySend(t.respChan, msg):
+      if inputRelays.interruptWaitEvent != nil:
+        try:
+          inputRelays.interruptWaitEvent()
+        except:
+          discard
+    else:
+      stderr.writeLine("[lsp-thread] WARNING: dropped response, channel full (kind=" & $msg.kind & ")")
 
 proc lspThreadProc(t: LSPThread) {.thread.} =
   var initialMsg: LSPMessage

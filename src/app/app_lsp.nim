@@ -167,6 +167,8 @@ proc restartLSP(app: App, serverName: string) =
       app.bufferMarkers[i].setMarkers(msDiagnostic, @[])
       applyMarkers(app.buffers[i].ed, app.bufferMarkers[i])
   app.diagPanel.store = DiagnosticStore()
+  app.diagPanel.dirty()
+  app.updateStatus()
   # Restart if any buffer of this language is open
   var hasLang = false
   for b in app.buffers:
@@ -228,7 +230,8 @@ proc handleDiagnostics(app: App; msg: JsonNode) =
       let range = diag["range"]
       let startLine = range["start"]["line"].getInt()
       let startChar = range["start"]["character"].getInt()
-      let severity = if diag.hasKey("severity"): diag["severity"].getInt() else: SeverityError
+      let rawSeverity = if diag.hasKey("severity"): diag["severity"].getInt() else: SeverityError
+      let severity = if rawSeverity in 1..4: rawSeverity else: SeverityError
       let message  = if diag.hasKey("message"): diag["message"].getStr() else: ""
       let source   = if diag.hasKey("source"): diag["source"].getStr() else: ""
       parsedEntries.add(DiagnosticEntry(

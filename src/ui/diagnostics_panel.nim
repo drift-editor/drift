@@ -1,6 +1,6 @@
 ## Diagnostics panel — displays LSP publishDiagnostics grouped by file.
 
-import std/[tables, os, algorithm, sets]
+import std/[tables, os, algorithm, sets, strutils, uri]
 import uirelays
 import uirelays/screen
 import uirelays/input
@@ -56,15 +56,21 @@ proc update*(store: var DiagnosticStore; uri: string; entries: seq[DiagnosticEnt
 proc dirty*(panel: DiagnosticsPanel) =
   panel.rowsDirty = true
 
-proc errorCount*(store: DiagnosticStore): int =
+proc severityCounts*(store: DiagnosticStore): tuple[errors, warnings, infos, hints: int] =
   for entries in store.data.values:
     for e in entries:
-      if e.severity == SeverityError: inc result
+      case e.severity
+      of SeverityError: inc result.errors
+      of SeverityWarning: inc result.warnings
+      of SeverityInfo: inc result.infos
+      of SeverityHint: inc result.hints
+      else: discard
+
+proc errorCount*(store: DiagnosticStore): int =
+  store.severityCounts().errors
 
 proc warningCount*(store: DiagnosticStore): int =
-  for entries in store.data.values:
-    for e in entries:
-      if e.severity == SeverityWarning: inc result
+  store.severityCounts().warnings
 
 # Panel lifecycle
 
@@ -123,6 +129,57 @@ proc buildRows(panel: DiagnosticsPanel): seq[Row] =
         result.add(Row(kind: rkEntry, uri: uri, entry: e))
   panel.cachedRows = result
   panel.rowsDirty = false
+
+proc allEntries*(panel: DiagnosticsPanel): seq[DiagnosticEntry] =
+  for r in buildRows(panel):
+    if r.kind == rkEntry:
+      result.add(r.entry)
+
+proc rowIndexAt(panel: DiagnosticsPanel; y: int; bounds: Rect): int =
+  result = -1
+  let relY = y - bounds.y + panel.scrollOffset
+  if relY < 0: return -1
+  var cumH = 0
+  for i, r in buildRows(panel):
+    let rowH = if r.kind == rkGroup: DpGroupHeight else: DpEntryHeight
+    if relY >= cumH and relY < cumH + rowH:
+      return i
+    cumH += rowH
+
+proc entryAt*(panel: DiagnosticsPanel; x, y: int; bounds: Rect): tuple[found: bool, entry: DiagnosticEntry] =
+  if not bounds.contains(point(x, y)): return
+  let idx = panel.rowIndexAt(y, bounds)
+  let rows = buildRows(panel)
+  if idx >= 0 and idx < rows.len and rows[idx].kind == rkEntry:
+    result = (true, rows[idx].entry)
+
+proc severityLabel(severity: int): string =
+  case severity
+  of SeverityError: "error"
+  of SeverityWarning: "warning"
+  of SeverityInfo: "information"
+  else: "hint"
+
+proc diagnosticPath(uri: string): string =
+  result = uri
+  if result.startsWith("file://"):
+    result = result[7..^1]
+    when defined(windows):
+      if result.len >= 3 and result[0] == '/' and result[2] == ':':
+        result = result[1..^1]
+  result = decodeUrl(result, decodePlus = false)
+
+proc formatDiagnosticsPrompt*(entries: seq[DiagnosticEntry]): string =
+  if entries.len == 0: return
+  result = (if entries.len == 1:
+    "Please investigate and fix this problem in the workspace:\n\n"
+  else:
+    "Please investigate and fix these " & $entries.len & " problems in the workspace:\n\n")
+  var lines: seq[string] = @[]
+  for e in entries:
+    lines.add("- `" & diagnosticPath(e.uri) & ":" & $(e.line + 1) & ":" & $(e.col + 1) &
+      "` (" & severityLabel(e.severity) & "): " & e.message)
+  result.add(lines.join("\n"))
 
 # Render
 
@@ -234,29 +291,15 @@ proc handleMouse*(panel: DiagnosticsPanel; e: Event; bounds: Rect): bool =
     if e.kind == MouseMoveEvent: panel.hoverRow = -1
     return false
 
-  let relY = e.y - bounds.y + panel.scrollOffset
-  if relY < 0:
-    if e.kind == MouseMoveEvent: panel.hoverRow = -1
-    return false
-
   let rows = buildRows(panel)
-
-  var rowI = 0
-  var cumH = 0
-  var hitRow = -1
-  for r in rows:
-    let rowH = if r.kind == rkGroup: DpGroupHeight else: DpEntryHeight
-    if relY >= cumH and relY < cumH + rowH:
-      hitRow = rowI
-      break
-    cumH  += rowH
-    rowI  += 1
+  let hitRow = panel.rowIndexAt(e.y, bounds)
 
   case e.kind
   of MouseMoveEvent:
     panel.hoverRow = hitRow
     return true
   of MouseDownEvent:
+    if e.button != LeftButton: return false
     if hitRow < 0 or hitRow >= rows.len: return false
     let r = rows[hitRow]
     if r.kind == rkGroup:

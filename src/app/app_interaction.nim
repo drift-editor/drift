@@ -248,6 +248,19 @@ proc handleHoverEffects(app: App; e: Event; layout: AppLayout;
   if app.statusBar.hoverRightIndex >= 0 and app.tooltip.visible:
     app.tooltip.hideTooltip()
 
+proc sendProblemMessagesToAgent(app: App, entries: seq[DiagnosticEntry]) =
+  let prompt = formatDiagnosticsPrompt(entries)
+  if prompt.len == 0: return
+  app.aiPanelVisible = true
+  app.focus = afAiPanel
+  app.aiPanel.focused = true
+  app.aiPanel.inputText = prompt
+  app.aiPanel.cursorPos = prompt.len
+  app.aiPanel.selectionStart = prompt.len
+  app.aiPanel.selectionEnd = prompt.len
+  app.aiPanel.sendCurrentMessage()
+  if app.tooltip.visible: app.tooltip.hideTooltip()
+
 proc handleContextMenuAt*(app: App; layout: AppLayout;
                           editorLayout: EditorLayout; e: Event): bool =
   let sidebarBounds = layout.sidebar
@@ -255,7 +268,41 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
   let termH = if app.showTerminal: app.terminalHeight else: 0
   result = false
   if e.button == RightButton:
-    let termH = if app.showTerminal: app.terminalHeight else: 0
+    let diagBounds = terminalContentBounds(layout)
+    if app.showTerminal and app.bottomPanelTab == "problems" and
+       diagBounds.contains(point(e.x, e.y)):
+      let selected = app.diagPanel.entryAt(e.x, e.y, diagBounds)
+      let allMessages = app.diagPanel.allEntries()
+      let hasSelected = selected.found
+      let hasAll = allMessages.len > 0
+      app.contextMenu.clear()
+      app.contextMenu.addItem("copySelectedMessage", "Copy Selected Message",
+        proc() =
+          if hasSelected:
+            putClipboardText(selected.entry.message)
+            app.pushClipboardHistory(selected.entry.message),
+        enabled = hasSelected)
+      app.contextMenu.addItem("copyAllMessages", "Copy All Messages",
+        proc() =
+          var texts: seq[string] = @[]
+          for entry in allMessages:
+            texts.add(entry.message)
+          if texts.len > 0:
+            let text = texts.join("\n")
+            putClipboardText(text)
+            app.pushClipboardHistory(text),
+        enabled = hasAll)
+      app.contextMenu.addSeparator()
+      app.contextMenu.addItem("sendSelectedMessageToAgent", "Send Selected Message to Agent",
+        proc() =
+          if hasSelected:
+            app.sendProblemMessagesToAgent(@[selected.entry]),
+        enabled = hasSelected)
+      app.contextMenu.addItem("sendAllMessagesToAgent", "Send All Messages to Agent",
+        proc() = app.sendProblemMessagesToAgent(allMessages),
+        enabled = hasAll)
+      app.contextMenu.showAt(e.x, e.y, app.width, app.height)
+      return true
     for entry in editorLayout.panes:
       let tabsBounds = app.paneTabsBounds(editorLayout, entry.paneId)
       if tabsBounds.contains(point(e.x, e.y)):

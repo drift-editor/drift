@@ -161,17 +161,18 @@ proc updateStatus(app: App) =
       color(0, 0, 0, 0)
 
   # Diagnostic summary section (always updated since counts change independently)
-  let errCount = app.diagPanel.store.errorCount()
-  let warnCount = app.diagPanel.store.warningCount()
+  let (errCount, warnCount, infoCount, hintCount) = app.diagPanel.store.severityCounts()
   let baseLen = leftSections.len
 
-  # Always show: [iiError] N  [iiWarning] N
+  # Always show: [iiError] N  [iiWarning] N  [iiInfo] N  [iiHint] N
   app.statusBar.leftSections.setLen(baseLen)
   app.statusBar.leftIcons.setLen(baseLen)
   app.statusBar.leftColors.setLen(baseLen)
 
   let errColor = if errCount > 0: currentTheme.getColor(tcError) else: currentTheme.getColor(tcText)
   let warnColor = if warnCount > 0: currentTheme.getColor(tcWarning) else: currentTheme.getColor(tcText)
+  let infoColor = if infoCount > 0: currentTheme.getColor(tcInfo) else: currentTheme.getColor(tcText)
+  let hintColor = if hintCount > 0: currentTheme.getColor(tcTextSecondary) else: currentTheme.getColor(tcText)
 
   app.statusBar.leftSections.add($errCount)
   app.statusBar.leftIcons.add(iiError)
@@ -180,6 +181,14 @@ proc updateStatus(app: App) =
   app.statusBar.leftSections.add($warnCount)
   app.statusBar.leftIcons.add(iiWarning)
   app.statusBar.leftColors.add(warnColor)
+
+  app.statusBar.leftSections.add($infoCount)
+  app.statusBar.leftIcons.add(iiInfo)
+  app.statusBar.leftColors.add(infoColor)
+
+  app.statusBar.leftSections.add($hintCount)
+  app.statusBar.leftIcons.add(iiHint)
+  app.statusBar.leftColors.add(hintColor)
 
 
 
@@ -254,26 +263,26 @@ proc branchSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
 
 
 proc diagSectionBounds(app: App, statusBounds: coords.Rect): coords.Rect =
-  ## Returns the bounds covering both the error and warning status bar sections (last 2 left sections).
-  if app.statusBar.leftSections.len < 2: return rect(0, 0, 0, 0)
+  ## Returns the bounds covering the diagnostic (error/warning/info/hint) left sections.
+  if app.statusBar.leftSections.len == 0: return rect(0, 0, 0, 0)
   let font = app.statusFont
+  var diagStart = -1
+  for i, icon in app.statusBar.leftIcons:
+    if i >= app.statusBar.leftSections.len: break
+    if icon in {iiError, iiWarning, iiInfo, iiHint}:
+      diagStart = i
+      break
+  if diagStart < 0: return rect(0, 0, 0, 0)
   var x = statusBounds.x + SectionPadding
-  let diagStart = app.statusBar.leftSections.len - 2  # first of the two diag slots
-  for i, text in app.statusBar.leftSections:
+  for i in 0 ..< diagStart:
+    let iconW = if i < app.statusBar.leftIcons.len and app.statusBar.leftIcons[i] != iiNone: 16 + 4 else: 0
+    x += iconW + font.measureText(app.statusBar.leftSections[i]).w + SectionPadding * 2
+  var totalW = 0
+  for i in diagStart ..< app.statusBar.leftSections.len:
     let icon = if i < app.statusBar.leftIcons.len: app.statusBar.leftIcons[i] else: iiNone
     let iconW = if icon != iiNone: 16 + 4 else: 0
-    let ext = font.measureText(text)
-    let w = iconW + ext.w + SectionPadding * 2
-    if i == diagStart:
-      # measure from here to end of last section
-      var totalW = w
-      if i + 1 < app.statusBar.leftSections.len:
-        let icon2 = if i+1 < app.statusBar.leftIcons.len: app.statusBar.leftIcons[i+1] else: iiNone
-        let iconW2 = if icon2 != iiNone: 16 + 4 else: 0
-        let ext2 = font.measureText(app.statusBar.leftSections[i+1])
-        totalW += iconW2 + ext2.w + SectionPadding * 2
-      return rect(x, statusBounds.y, totalW, statusBounds.h)
-    x += w
+    totalW += iconW + font.measureText(app.statusBar.leftSections[i]).w + SectionPadding * 2
+  return rect(x, statusBounds.y, totalW, statusBounds.h)
 
 
 proc updateTitle(app: App) =

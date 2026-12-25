@@ -511,4 +511,85 @@ block:
   app.contextMenu.hide()
   app.aiPanelVisible = false
 
+block problemsContextMenu:
+  app.contextMenu = newContextMenu(app.uiFont)
+  app.showTerminal = true
+  app.terminalHeight = 200
+  app.bottomPanelTab = "problems"
+  app.focus = afEditor
+  let diagUri = "file:///tmp/diag_problem.nim"
+  app.diagPanel.update(diagUri, @[
+    DiagnosticEntry(uri: diagUri, severity: SeverityError, message: "boom",
+      source: "nim", line: 4, col: 2),
+    DiagnosticEntry(uri: diagUri, severity: SeverityWarning, message: "careful",
+      source: "nim", line: 8, col: 0)
+  ])
+  var navCount = 0
+  app.diagPanel.onNavigate = proc(uri: string; line, col: int) = inc navCount
+  let pLayout = computeLayout(app.width, app.height, app.sidebarVisible,
+                              app.showTerminal, app.terminalHeight,
+                              app.sidebarWidth, app.aiPanelVisible,
+                              app.aiPanelWidth)
+  let pEditorLayout = app.editorLayoutFor(pLayout.editor)
+  let pBounds = terminalContentBounds(pLayout)
+  let entryY = pBounds.y + DpGroupHeight + DpEntryHeight div 2
+  let clickX = pBounds.x + 40
+
+  app.rootNode = buildNodeTree(app, pLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: clickX, y: entryY,
+    button: RightButton, clicks: 1), pLayout, pEditorLayout)
+  check(app.contextMenu.isVisible, "right-click on problem opens context menu")
+  check(navCount == 0, "right-click on problem does not navigate")
+
+  var menuActions: Table[string, MenuItem] = initTable[string, MenuItem]()
+  for item in app.contextMenu.items:
+    if item.menuType == mitNormal:
+      menuActions[item.id] = item
+      check(item.isEnabled, "problem menu item enabled: " & item.id)
+  for id in ["copySelectedMessage", "copyAllMessages",
+             "sendSelectedMessageToAgent", "sendAllMessagesToAgent"]:
+    check(id in menuActions, "problem menu contains " & id)
+
+  menuActions["copySelectedMessage"].action()
+  check(getClipboardText() == "boom", "copy selected copies clicked problem message")
+  menuActions["copyAllMessages"].action()
+  check(getClipboardText() == "boom\ncareful", "copy all copies every problem message")
+
+  var sentPrompts: seq[string] = @[]
+  app.aiPanel.onSend = proc(text: string) = sentPrompts.add(text)
+  menuActions["sendSelectedMessageToAgent"].action()
+  check(sentPrompts.len == 1 and "boom" in sentPrompts[0] and
+        "diag_problem.nim:5:3" in sentPrompts[0],
+        "send selected sends the clicked diagnostic to the agent")
+  check(app.aiPanelVisible and app.focus == afAiPanel,
+        "send to agent reveals and focuses the AI panel")
+
+  menuActions["sendAllMessagesToAgent"].action()
+  check(sentPrompts.len == 2 and "boom" in sentPrompts[1] and
+        "careful" in sentPrompts[1],
+        "send all sends every diagnostic to the agent")
+
+  app.contextMenu.hide()
+  app.rootNode = buildNodeTree(app, pLayout)
+  discard app.dispatchInputEvent(Event(kind: MouseDownEvent, x: clickX, y: entryY,
+    button: LeftButton, clicks: 1), pLayout, pEditorLayout)
+  check(navCount == 1, "left-click on problem navigates to it")
+
+  app.diagPanel.update("file:///tmp/diag_hint.nim", @[
+    DiagnosticEntry(uri: "file:///tmp/diag_hint.nim", severity: SeverityHint,
+      message: "hint msg", source: "nim", line: 1, col: 0),
+    DiagnosticEntry(uri: "file:///tmp/diag_hint.nim", severity: SeverityInfo,
+      message: "info msg", source: "nim", line: 2, col: 0)
+  ])
+  app.updateStatus()
+  let ls = app.statusBar.leftSections
+  check(ls.len >= 4 and ls[ls.len - 4 ..< ls.len] == @["1", "1", "1", "1"],
+        "status bar shows error, warning, info, and hint counts")
+  check(app.diagSectionBounds(layout.status).w > 0,
+        "diagnostic status bar section bounds cover the four counters")
+
+  app.showTerminal = false
+  app.bottomPanelTab = "terminal"
+  app.diagPanel.store = DiagnosticStore()
+
 echo "All app interaction tests passed!"
