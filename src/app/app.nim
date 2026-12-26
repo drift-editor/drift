@@ -650,7 +650,7 @@ proc init*(app: App) =
       discard app.notificationManager.error("Cannot open file: " & path.extractFilename)
     else:
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-        app.gotoLineNav(app.currentBuffer, line, col)  ## col is 0-based from LSP
+        app.gotoLineNav(app.currentBuffer, line + 1, col)  ## line is 0-based from LSP, col is 0-based
 
   # Debug panel
   app.debugPanel = newDebugPanel()
@@ -814,7 +814,7 @@ proc init*(app: App) =
       if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         let line = loc.range.start.line
         let col = loc.range.start.character
-        app.gotoLineNav(app.currentBuffer, line, col)
+        app.gotoLineNav(app.currentBuffer, line + 1, col)
 
   # Command palette (registered in app_palette.nim)
   registerPaletteCommands(app)
