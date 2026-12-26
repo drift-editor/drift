@@ -1,7 +1,9 @@
+import uirelays/coords
 import uirelays/screen
 import uirelays/input
 import widgets/synedit
 import ../src/ui/search_panel
+import ../src/app/app_layout
 import ../src/core/config
 
 proc assertEq[T](a, b: T, msg: string = "") =
@@ -147,5 +149,110 @@ inlinePanel.showInline(addr editor)
 inlinePanel.findText = "custom query"
 inlinePanel.showInline(addr editor)
 assertEq(inlinePanel.findText, "custom query", "refocusing inline search preserves query")
+
+# --- Sidebar child component hit targets match rendered layout ---
+proc rectCenter(r: coords.Rect): coords.Point = point(r.x + r.w div 2, r.y + r.h div 2)
+proc overlaps(a, b: coords.Rect): bool =
+  a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
+
+var hitPanel = newSearchPanel(Font(0), FontMetrics())
+hitPanel.isVisible = true
+hitPanel.mode = smCurrentFile
+hitPanel.findText = "needle"
+hitPanel.findCursor = hitPanel.findText.len
+let bounds = rect(100, 100, 320, 500)
+var L = sidebarLayout(hitPanel, bounds)
+
+# Sibling controls must not overlap each other.
+assertEq(overlaps(L.caseToggle, L.regexToggle), false, "case and regex toggles do not overlap")
+assertEq(overlaps(L.regexToggle, L.wordToggle), false, "regex and word toggles do not overlap")
+assertEq(overlaps(L.findClear, L.caseToggle), false, "find clear button does not overlap toggles")
+assertEq(overlaps(L.fileTab, L.wsTab), false, "mode tabs do not overlap")
+assertEq(overlaps(L.replaceBtn, L.replaceAllBtn), false, "replace buttons do not overlap")
+assertEq(L.prevBtn.y, L.replaceAllBtn.y, "action buttons share row alignment")
+assertEq(L.prevBtn.h, L.replaceAllBtn.h, "action buttons share height")
+
+# Header buttons: clear on the left, refresh on the right (matching hit IDs).
+hitPanel.findText = "keep"
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.headerRefresh).x,
+                                        y: rectCenter(L.headerRefresh).y), bounds)
+assertEq(hitPanel.hoveredButton, 11, "rightmost header button is refresh")
+assertEq(hitPanel.findText, "keep", "refresh header button preserves query")
+
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.headerClear).x,
+                                        y: rectCenter(L.headerClear).y), bounds)
+assertEq(hitPanel.hoveredButton, 12, "left header button is clear")
+assertEq(hitPanel.findText, "", "header clear button resets query")
+assertEq(hitPanel.findCursor, 0, "header clear button resets cursor")
+
+# In-input clear button sits where it is drawn and resets cursor.
+hitPanel.findText = "needle"
+hitPanel.findCursor = hitPanel.findText.len
+L = sidebarLayout(hitPanel, bounds)
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.findClear).x,
+                                        y: rectCenter(L.findClear).y), bounds)
+assertEq(hitPanel.hoveredButton, 5, "input clear button hit ID matches rendered rect")
+assertEq(hitPanel.findText, "", "input clear button clears query")
+assertEq(hitPanel.findCursor, 0, "input clear button resets cursor")
+
+# Toggles inside find input.
+L = sidebarLayout(hitPanel, bounds)
+let oldCase = hitPanel.caseSensitive
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.caseToggle).x,
+                                        y: rectCenter(L.caseToggle).y), bounds)
+assertEq(hitPanel.hoveredButton, 6, "case toggle hit ID")
+assertEq(hitPanel.caseSensitive, not oldCase, "case toggle flips option")
+
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.regexToggle).x,
+                                        y: rectCenter(L.regexToggle).y), bounds)
+assertEq(hitPanel.hoveredButton, 7, "regex toggle hit ID")
+assertEq(hitPanel.useRegex, true, "regex toggle flips option")
+
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.wordToggle).x,
+                                        y: rectCenter(L.wordToggle).y), bounds)
+assertEq(hitPanel.hoveredButton, 8, "word toggle hit ID")
+assertEq(hitPanel.wholeWord, true, "word toggle flips option")
+
+# Mode tabs and replace row.
+hitPanel.useRegex = false
+L = sidebarLayout(hitPanel, bounds)
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.wsTab).x,
+                                        y: rectCenter(L.wsTab).y), bounds)
+assertEq(hitPanel.mode, smWorkspace, "workspace tab switches mode")
+L = sidebarLayout(hitPanel, bounds)
+assertEq(L.replaceInput.w, 0, "replace input hidden in workspace layout")
+
+discard hitPanel.handleMouse(nil, Event(kind: MouseDownEvent, x: rectCenter(L.fileTab).x,
+                                        y: rectCenter(L.fileTab).y), bounds)
+assertEq(hitPanel.mode, smCurrentFile, "file tab switches mode")
+
+L = sidebarLayout(hitPanel, bounds)
+discard hitPanel.handleMouse(nil, Event(kind: MouseMoveEvent, x: rectCenter(L.replaceBtn).x,
+                                        y: rectCenter(L.replaceBtn).y), bounds)
+assertEq(hitPanel.hoveredButton, 2, "replace button hover matches rect")
+discard hitPanel.handleMouse(nil, Event(kind: MouseMoveEvent, x: rectCenter(L.replaceAllBtn).x,
+                                        y: rectCenter(L.replaceAllBtn).y), bounds)
+assertEq(hitPanel.hoveredButton, 3, "replace all button hover matches rect")
+discard hitPanel.handleMouse(nil, Event(kind: MouseMoveEvent, x: rectCenter(L.prevBtn).x,
+                                        y: rectCenter(L.prevBtn).y), bounds)
+assertEq(hitPanel.hoveredButton, 0, "previous button hover matches rect")
+discard hitPanel.handleMouse(nil, Event(kind: MouseMoveEvent, x: rectCenter(L.nextBtn).x,
+                                        y: rectCenter(L.nextBtn).y), bounds)
+assertEq(hitPanel.hoveredButton, 1, "next button hover matches rect")
+
+# Current-file results track hover like workspace results.
+hitPanel.matches = @[FileMatch(a: 0, b: 5)]
+hitPanel.mode = smCurrentFile
+L = sidebarLayout(hitPanel, bounds)
+discard hitPanel.handleMouse(nil, Event(kind: MouseMoveEvent, x: L.results.x + 30,
+                                        y: L.results.y + 5), bounds)
+assertEq(hitPanel.hoveredResult, 0, "current file result row hover is tracked")
+
+let narrowLayout = computeLayout(1200, 800, true, false, 0, 120)
+assertEq(narrowLayout.sidebar.w, MinSidebarWidth, "sidebar layout enforces minimum width")
+assertEq(SidebarWidth >= MinSidebarWidth, true, "default sidebar width meets minimum")
+let minSidebarL = sidebarLayout(hitPanel, rect(0, 0, MinSidebarWidth, 500))
+assertEq(minSidebarL.replaceAllBtn.x + minSidebarL.replaceAllBtn.w < MinSidebarWidth,
+         true, "replace all button stays inside minimum sidebar width")
 
 echo "All search panel tests passed!"

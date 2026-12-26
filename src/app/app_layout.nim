@@ -3,7 +3,9 @@
 import uirelays/coords
 
 const
-  SidebarWidth* = 200
+  MinSidebarWidth* = 280
+  SidebarWidth* = 280
+  MinEditorWidthForSidebar* = 200
   TopBarHeight* = 32
   StatusHeight* = 26
   TerminalHeaderHeight* = 24
@@ -29,7 +31,7 @@ type
 proc computeLayout*(width, height: int; sidebarVisible, showTerminal: bool; terminalHeight: int; sidebarWidth: int = SidebarWidth; rightPanelVisible: bool = false; rightPanelWidth: int = RightPanelWidth): AppLayout =
   let termH = if showTerminal: terminalHeight else: 0
   let bodyH = max(0, height - TopBarHeight - StatusHeight - termH)
-  let sidebarW = if sidebarVisible: sidebarWidth else: 0
+  let sidebarW = if sidebarVisible: clamp(sidebarWidth, MinSidebarWidth, max(MinSidebarWidth, width - MinEditorWidthForSidebar)) else: 0
   let rightW = if rightPanelVisible: rightPanelWidth else: 0
 
   result.screen = rect(0, 0, width, height)

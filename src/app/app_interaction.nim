@@ -177,7 +177,8 @@ proc updateActiveInteraction(app: App; e: Event; layout: AppLayout;
   case active.kind
   of ikResizeSidebar:
     let delta = e.x - active.startPos.x
-    app.sidebarWidth = clamp(active.startValue + delta, 120, app.width - 200)
+    app.sidebarWidth = clamp(active.startValue + delta, MinSidebarWidth,
+                             max(MinSidebarWidth, app.width - MinEditorWidthForSidebar))
   of ikResizeRightPanel:
     let delta = active.startPos.x - e.x
     const minEditorWidth = 400

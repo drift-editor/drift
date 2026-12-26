@@ -471,6 +471,90 @@ proc truncateTextToWidth(text: string; font: Font; maxWidth: int): string =
   while result.len > 0 and measureText(font, result).w > maxWidth:
     result.setLen(result.len - 1)
 
+type
+  SidebarSearchLayout* = object
+    header*: Rect
+    headerClear*: Rect
+    headerRefresh*: Rect
+    modeRow*: Rect
+    fileTab*: Rect
+    wsTab*: Rect
+    findInput*: Rect
+    findClear*: Rect
+    caseToggle*: Rect
+    regexToggle*: Rect
+    wordToggle*: Rect
+    replaceInput*: Rect
+    prevBtn*: Rect
+    nextBtn*: Rect
+    replaceBtn*: Rect
+    replaceAllBtn*: Rect
+    results*: Rect
+
+proc findInputBox(panel: SearchPanel): InputBox =
+  InputBox(text: panel.findText, placeholder: "Find", icon: iiSearch,
+           focused: panel.focus == 0, showClear: panel.findText.len > 0,
+           cursorPos: panel.findCursor)
+
+proc replaceInputBox(panel: SearchPanel): InputBox =
+  InputBox(text: panel.replaceText, placeholder: "Replace", icon: iiEdit,
+           focused: panel.focus == 1, showClear: false,
+           cursorPos: panel.replaceCursor)
+
+proc sidebarLayout*(panel: SearchPanel; bounds: Rect): SidebarSearchLayout =
+  let rightEdge = bounds.x + bounds.w - PADDING
+  result.header = rect(bounds.x, bounds.y, bounds.w, HEADER_HEIGHT)
+  let headerBtnY = bounds.y + (HEADER_HEIGHT - TOGGLE_SIZE) div 2
+  result.headerRefresh = rect(rightEdge - TOGGLE_SIZE, headerBtnY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.headerClear = rect(rightEdge - TOGGLE_SIZE * 2 - 4, headerBtnY, TOGGLE_SIZE, TOGGLE_SIZE)
+
+  var y = bounds.y + HEADER_HEIGHT + 8
+  result.modeRow = rect(bounds.x + PADDING, y, bounds.w - PADDING * 2, MODE_TAB_H)
+  let fileTabW = measureText(panel.font, "File").w + 16
+  let wsTabW = measureText(panel.font, "Workspace").w + 16
+  result.fileTab = rect(bounds.x + PADDING, y, fileTabW, MODE_TAB_H)
+  result.wsTab = rect(result.fileTab.x + fileTabW + 4, y, wsTabW, MODE_TAB_H)
+  y += MODE_TAB_H + 8
+
+  let inputW = bounds.w - PADDING * 2
+  result.findInput = rect(bounds.x + PADDING, y, inputW, INPUT_HEIGHT)
+  let toggleY = result.findInput.y + (INPUT_HEIGHT - TOGGLE_SIZE) div 2
+  result.wordToggle = rect(result.findInput.x + result.findInput.w - TOGGLE_SIZE - 4, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.regexToggle = rect(result.wordToggle.x - TOGGLE_SIZE - 2, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.caseToggle = rect(result.regexToggle.x - TOGGLE_SIZE - 2, toggleY, TOGGLE_SIZE, TOGGLE_SIZE)
+  result.findClear = inputClearRect(result.findInput, result.findInput.x + result.findInput.w - result.caseToggle.x + 4)
+  y += INPUT_HEIGHT + 6
+
+  if panel.mode == smCurrentFile:
+    result.replaceInput = rect(bounds.x + PADDING, y, inputW, INPUT_HEIGHT)
+    y += INPUT_HEIGHT + 8
+
+  result.prevBtn = rect(bounds.x + PADDING, y, ACTION_BTN_H, ACTION_BTN_H)
+  result.nextBtn = rect(result.prevBtn.x + ACTION_BTN_H + 4, y, ACTION_BTN_H, ACTION_BTN_H)
+  let bx = result.nextBtn.x + ACTION_BTN_H + 8
+  if panel.mode == smCurrentFile:
+    result.replaceBtn = rect(bx, y, actionButtonWidth(panel.font, "Replace"), ACTION_BTN_H)
+    result.replaceAllBtn = rect(result.replaceBtn.x + result.replaceBtn.w + 6, y,
+                                actionButtonWidth(panel.font, "Replace All"), ACTION_BTN_H)
+  else:
+    result.replaceBtn = rect(0, 0, 0, 0)
+    result.replaceAllBtn = rect(0, 0, 0, 0)
+
+  let dividerY = y + ACTION_BTN_H + 8
+  result.results = rect(bounds.x, dividerY + 1, bounds.w, max(0, bounds.y + bounds.h - (dividerY + 1)))
+
+proc findInputRightInset(L: SidebarSearchLayout): int =
+  L.findInput.x + L.findInput.w - L.caseToggle.x + 4
+
+proc drawSearchToggles(panel: SearchPanel; font: Font; caseR, regexR, wordR: Rect;
+                      accent, bgHover, textC: Color) =
+  var caseToggle = Toggle(active: panel.caseSensitive, icon: iiCaseSensitive)
+  caseToggle.render(font, caseR, "", panel.hoveredButton == 6, accent, color(0, 0, 0, 0), bgHover, textC)
+  var regexToggle = Toggle(active: panel.useRegex)
+  regexToggle.render(font, regexR, ".*", panel.hoveredButton == 7, accent, color(0, 0, 0, 0), bgHover, textC)
+  var wordToggle = Toggle(active: panel.wholeWord)
+  wordToggle.render(font, wordR, "W", panel.hoveredButton == 8, accent, color(0, 0, 0, 0), bgHover, textC)
+
 # Input Handling
 
 proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
@@ -648,45 +732,8 @@ proc handleMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rec
     panel.hoveredGroupIndex = -1
     return false
 
-  let relX = mx - bounds.x
-  let relY = my - bounds.y
-
-  # Layout constants
-  let inputW = bounds.w - PADDING * 2
-
-  var y = PADDING
-
-  # Header
-  let headerY = y
-  y += HEADER_HEIGHT
-
-  # Mode tabs
-  let modeY = y
-  let fileTabW = measureText(panel.font, "File").w
-  let tabSpacing = 16
-  let wsTabW = measureText(panel.font, "Workspace").w
-  let wsTabX = int(PADDING + fileTabW + tabSpacing)
-  y += MODE_TAB_H + 4
-
-  # Find input
-  let findY = y
-  y += INPUT_HEIGHT + 4
-
-  # Replace input (always shown in File mode)
-  var replaceY = 0
-  if panel.mode == smCurrentFile:
-    replaceY = y
-    y += INPUT_HEIGHT + 4
-
-  # Action row
-  let actionY = y
-  y += ACTION_BTN_H + 6
-
-  # Divider
-  let dividerY = y
-
-  # Results
-  let resultsY = dividerY + 8
+  let pos = point(mx, my)
+  let L = sidebarLayout(panel, bounds)
 
   panel.hoveredButton = -1
   panel.hoverInput = false
@@ -694,183 +741,131 @@ proc handleMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rec
   panel.hoveredGroupIndex = -1
 
   # Header hit-test
-  if relY >= headerY and relY < headerY + HEADER_HEIGHT:
-    # Refresh button
-    let refreshX = bounds.w - PADDING - TOGGLE_SIZE
-    if relX >= refreshX and relX < refreshX + TOGGLE_SIZE:
-      panel.hoveredButton = 11
-      if e.kind == MouseDownEvent:
-        panel.pushSearchHistory(panel.findText)
-        panel.findAll(ed)
-      return true
-    # Clear results button
-    let clearX = refreshX - TOGGLE_SIZE - 4
-    if relX >= clearX and relX < clearX + TOGGLE_SIZE:
-      panel.hoveredButton = 12
-      if e.kind == MouseDownEvent:
-        panel.findText = ""
-        panel.findAll(ed)
-      return true
+  if L.headerRefresh.contains(pos):
+    panel.hoveredButton = 11
+    if e.kind == MouseDownEvent:
+      panel.pushSearchHistory(panel.findText)
+      panel.findAll(ed)
+    return true
+  if L.headerClear.contains(pos):
+    panel.hoveredButton = 12
+    if e.kind == MouseDownEvent:
+      panel.findText = ""
+      panel.findCursor = 0
+      panel.findAll(ed)
+    return true
+  if L.header.contains(pos):
     return false
 
   # Mode tab hit-test
-  if relY >= modeY and relY < modeY + MODE_TAB_H:
-    if relX >= PADDING and relX < PADDING + fileTabW:
-      panel.hoveredButton = 9
-      if e.kind == MouseDownEvent:
-        panel.mode = smCurrentFile
-        panel.findAll(ed)
-      return true
-    elif relX >= wsTabX and relX < wsTabX + wsTabW:
-      panel.hoveredButton = 10
-      if e.kind == MouseDownEvent:
-        panel.mode = smWorkspace
-        panel.findAll(ed)
-      return true
+  if L.fileTab.contains(pos):
+    panel.hoveredButton = 9
+    if e.kind == MouseDownEvent and panel.mode != smCurrentFile:
+      panel.mode = smCurrentFile
+      panel.findAll(ed)
+    return true
+  if L.wsTab.contains(pos):
+    panel.hoveredButton = 10
+    if e.kind == MouseDownEvent and panel.mode != smWorkspace:
+      panel.mode = smWorkspace
+      panel.findAll(ed)
+    return true
 
   # Find input hit-test
-  if relY >= findY and relY < findY + INPUT_HEIGHT:
-    let toggleAreaW = TOGGLE_SIZE * 3 + 8
-    let textAreaW = inputW - toggleAreaW - 30
-    # Text area - click to position cursor
-    if relX >= PADDING + 24 and relX < PADDING + 24 + textAreaW:
-      panel.hoverInput = true
-      panel.focus = 0
-      if e.kind == MouseDownEvent:
-        let relClickX = relX - (PADDING + 24)
-        var newPos = panel.findText.len
-        let textLen = panel.findText.len
-        for i in 0 ..< textLen:
-          let charW = measureText(panel.font, panel.findText[0..<i+1]).w
-          if charW > relClickX:
-            newPos = i
-            break
-          if i == textLen - 1:
-            newPos = textLen
-        panel.findCursor = newPos
-      return true
-    # Clear button
-    if panel.findText.len > 0 and relX >= inputW - toggleAreaW - 22 and relX < inputW - toggleAreaW - 2:
-      panel.hoveredButton = 5
-      if e.kind == MouseDownEvent:
-        panel.findText = ""
+  if panel.findText.len > 0 and L.findClear.contains(pos):
+    panel.hoveredButton = 5
+    if e.kind == MouseDownEvent:
+      panel.findText = ""
+      panel.findCursor = 0
+      panel.findAll(ed)
+    return true
+  if L.wordToggle.contains(pos):
+    panel.hoveredButton = 8
+    if e.kind == MouseDownEvent:
+      panel.wholeWord = not panel.wholeWord
+      if panel.findText.len > 0:
         panel.findAll(ed)
-      return true
-    # Toggles
-    var tx = bounds.w - PADDING - TOGGLE_SIZE
-    # Whole word
-    if relX >= tx and relX < tx + TOGGLE_SIZE:
-      panel.hoveredButton = 8
-      if e.kind == MouseDownEvent:
-        panel.wholeWord = not panel.wholeWord
-        if panel.findText.len > 0:
-          panel.findAll(ed)
-      return true
-    tx -= TOGGLE_SIZE + 2
-    # Regex
-    if relX >= tx and relX < tx + TOGGLE_SIZE:
-      panel.hoveredButton = 7
-      if e.kind == MouseDownEvent:
-        panel.useRegex = not panel.useRegex
-        if panel.findText.len > 0:
-          panel.findAll(ed)
-      return true
-    tx -= TOGGLE_SIZE + 2
-    # Case sensitive
-    if relX >= tx and relX < tx + TOGGLE_SIZE:
-      panel.hoveredButton = 6
-      if e.kind == MouseDownEvent:
-        panel.caseSensitive = not panel.caseSensitive
-        if panel.findText.len > 0:
-          panel.findAll(ed)
-      return true
+    return true
+  if L.regexToggle.contains(pos):
+    panel.hoveredButton = 7
+    if e.kind == MouseDownEvent:
+      panel.useRegex = not panel.useRegex
+      if panel.findText.len > 0:
+        panel.findAll(ed)
+    return true
+  if L.caseToggle.contains(pos):
+    panel.hoveredButton = 6
+    if e.kind == MouseDownEvent:
+      panel.caseSensitive = not panel.caseSensitive
+      if panel.findText.len > 0:
+        panel.findAll(ed)
+    return true
+  if L.findInput.contains(pos):
+    panel.hoverInput = true
+    if e.kind == MouseDownEvent:
+      panel.focus = 0
+      panel.findCursor = findInputBox(panel).inputCursorIndexAt(panel.font, L.findInput, mx, findInputRightInset(L))
+    return true
 
   # Replace input hit-test
-  if panel.mode == smCurrentFile and relY >= replaceY and relY < replaceY + INPUT_HEIGHT:
-    let textAreaW = inputW - 8
-    if relX >= PADDING + 4 and relX < PADDING + 4 + textAreaW:
-      panel.hoverInput = true
+  if panel.mode == smCurrentFile and L.replaceInput.contains(pos):
+    panel.hoverInput = true
+    if e.kind == MouseDownEvent:
       panel.focus = 1
-      if e.kind == MouseDownEvent:
-        let relClickX = relX - (PADDING + 4)
-        var newPos = panel.replaceText.len
-        let textLen = panel.replaceText.len
-        for i in 0 ..< textLen:
-          let charW = measureText(panel.font, panel.replaceText[0..<i+1]).w
-          if charW > relClickX:
-            newPos = i
-            break
-          if i == textLen - 1:
-            newPos = textLen
-        panel.replaceCursor = newPos
-      return true
+      panel.replaceCursor = replaceInputBox(panel).inputCursorIndexAt(panel.font, L.replaceInput, mx)
+    return true
 
   # Action row hit-test
-  if relY >= actionY and relY < actionY + ACTION_BTN_H:
-    var btnX = PADDING
-
-    # Prev
-    if relX >= btnX and relX < btnX + TOGGLE_SIZE:
-      panel.hoveredButton = 0
+  if L.prevBtn.contains(pos):
+    panel.hoveredButton = 0
+    if e.kind == MouseDownEvent:
+      panel.pushSearchHistory(panel.findText)
+      if panel.mode == smCurrentFile:
+        panel.findPrevious(ed)
+      else:
+        panel.findAll(ed)
+    return true
+  if L.nextBtn.contains(pos):
+    panel.hoveredButton = 1
+    if e.kind == MouseDownEvent:
+      panel.pushSearchHistory(panel.findText)
+      if panel.mode == smCurrentFile:
+        panel.findNext(ed)
+      else:
+        panel.findAll(ed)
+    return true
+  if panel.mode == smCurrentFile:
+    if L.replaceBtn.contains(pos):
+      panel.hoveredButton = 2
       if e.kind == MouseDownEvent:
-        panel.pushSearchHistory(panel.findText)
-        if panel.mode == smCurrentFile:
-          panel.findPrevious(ed)
-        else:
-          panel.findAll(ed)
+        discard panel.replaceCurrent(ed)
       return true
-    btnX += TOGGLE_SIZE + 4
-
-    # Next
-    if relX >= btnX and relX < btnX + TOGGLE_SIZE:
-      panel.hoveredButton = 1
+    if L.replaceAllBtn.contains(pos):
+      panel.hoveredButton = 3
       if e.kind == MouseDownEvent:
-        panel.pushSearchHistory(panel.findText)
-        if panel.mode == smCurrentFile:
-          panel.findNext(ed)
-        else:
-          panel.findAll(ed)
+        let count = panel.replaceAll(ed)
+        if count > 0 and onNotification != nil:
+          onNotification("Replaced " & $count & " occurrence" & (if count > 1: "s" else: ""))
       return true
-    btnX += TOGGLE_SIZE + 4
-
-    if panel.mode == smCurrentFile:
-      # Replace button
-      let repBtnW = 52
-      if relX >= btnX and relX < btnX + repBtnW:
-        panel.hoveredButton = 2
-        if e.kind == MouseDownEvent:
-          discard panel.replaceCurrent(ed)
-        return true
-      btnX += repBtnW + 4
-
-      # Replace All button
-      let repAllBtnW = 66
-      if relX >= btnX and relX < btnX + repAllBtnW:
-        panel.hoveredButton = 3
-        if e.kind == MouseDownEvent:
-          let count = panel.replaceAll(ed)
-          if count > 0 and onNotification != nil:
-            onNotification("Replaced " & $count & " occurrence" & (if count > 1: "s" else: ""))
-        return true
-      btnX += repAllBtnW + 4
 
   # Results hit-test
-  if relY >= resultsY:
+  if L.results.contains(pos):
     case panel.mode
     of smCurrentFile:
       if panel.matches.len > 0:
-        let itemIdx = (relY - resultsY + panel.resultScroll) div RESULT_ITEM_HEIGHT
+        let itemIdx = (my - L.results.y + panel.resultScroll) div RESULT_ITEM_HEIGHT
         if itemIdx >= 0 and itemIdx < panel.matches.len:
+          panel.hoveredResult = itemIdx
           if e.kind == MouseDownEvent:
             panel.selectMatch(itemIdx)
             panel.goToCurrentMatch(ed)
           return true
     of smWorkspace:
       if panel.workspaceGroups.len > 0:
-        var sy = resultsY - panel.resultScroll
+        var sy = L.results.y - panel.resultScroll
         for gi, group in panel.workspaceGroups:
           # Group header
-          if relY >= sy and relY < sy + FILE_GROUP_H:
+          if my >= sy and my < sy + FILE_GROUP_H:
             panel.hoveredGroupIndex = gi
             if e.kind == MouseDownEvent:
               panel.workspaceGroups[gi].expanded = not panel.workspaceGroups[gi].expanded
@@ -878,7 +873,7 @@ proc handleMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bounds: Rec
           sy += FILE_GROUP_H
           if group.expanded:
             for mi in group.matchIndices:
-              if relY >= sy and relY < sy + RESULT_ITEM_HEIGHT:
+              if my >= sy and my < sy + RESULT_ITEM_HEIGHT:
                 panel.hoveredResult = mi
                 if e.kind == MouseDownEvent:
                   let m = panel.workspaceMatches[mi]
@@ -952,15 +947,10 @@ proc handleInlineMouse*(panel: var SearchPanel; ed: ptr SynEdit; e: Event; bound
       panel.findAll(ed)
   elif layout.input.contains(point(e.x, e.y)):
     panel.hoverInput = true
-    panel.focus = 0
     if e.kind == MouseDownEvent:
-      let textX = layout.input.x + 24
-      var newPos = panel.findText.len
-      for i in 0 ..< panel.findText.len:
-        if measureText(panel.font, panel.findText[0 ..< i + 1]).w > e.x - textX:
-          newPos = i
-          break
-      panel.findCursor = newPos
+      panel.focus = 0
+      let inset = layout.input.x + layout.input.w - layout.caseToggle.x + 4
+      panel.findCursor = findInputBox(panel).inputCursorIndexAt(panel.font, layout.input, e.x, inset)
   true
 
 # Rendering Helpers
@@ -1014,26 +1004,24 @@ proc renderInline*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
   var findBox = InputBox(text: panel.findText, placeholder: "Find in file", icon: iiSearch,
                          focused: panel.focus == 0, showClear: false,
                          cursorPos: panel.findCursor)
+  let rightInset = layout.input.x + layout.input.w - layout.caseToggle.x + 4
   findBox.render(panel.font, layout.input, false, panel.cursorVisible, panel.findCursor,
-                 accent, bg, borderC, textC, textSecondary)
+                 accent, bg, borderC, textC, textSecondary, rightInset)
 
-  var caseToggle = Toggle(active: panel.caseSensitive)
-  caseToggle.render(panel.font, layout.caseToggle, "Aa", panel.hoveredButton == 6,
-                    accent, bg, bgHover, textC)
-  var regexToggle = Toggle(active: panel.useRegex)
-  regexToggle.render(panel.font, layout.regexToggle, ".*", panel.hoveredButton == 7,
-                     accent, bg, bgHover, textC)
-  var wordToggle = Toggle(active: panel.wholeWord)
-  wordToggle.render(panel.font, layout.wordToggle, "W", panel.hoveredButton == 8,
-                    accent, bg, bgHover, textC)
+  drawSearchToggles(panel, panel.font, layout.caseToggle, layout.regexToggle, layout.wordToggle,
+                    accent, bgHover, textC)
 
   let countText = if panel.findText.len > 0: panel.formatSearchCounter() else: ""
-  let countW = measureText(panel.font, countText).w
-  if countText.len > 0 and layout.countX + countW < layout.previous.x - 4:
-    let countH = measureText(panel.font, countText).h
-    let countColor = if panel.errorText.len > 0 or panel.matches.len == 0: errorColor else: textSecondary
-    discard drawText(panel.font, layout.countX, bounds.y + (bounds.h - countH) div 2,
-                     countText, countColor, surface)
+  if countText.len > 0:
+    let maxCountW = layout.previous.x - 4 - layout.countX
+    let displayCount = truncateTextToWidth(countText, panel.font, maxCountW)
+    let countW = measureText(panel.font, displayCount).w
+    if maxCountW > 0 and displayCount.len > 0:
+      let countH = measureText(panel.font, displayCount).h
+      let countColor = if panel.errorText.len > 0: errorColor else: textSecondary
+      discard drawText(panel.font, layout.countX + max(0, maxCountW - countW) div 2,
+                       bounds.y + (bounds.h - countH) div 2,
+                       displayCount, countColor, color(0, 0, 0, 0))
 
   var previousButton = newIconButton(iiArrowUp)
   previousButton.render(layout.previous, panel.hoveredButton == 0, bgHover)
@@ -1069,152 +1057,89 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
   fillRect(bounds, surface)
   fillRect(rect(bounds.x + bounds.w - 1, bounds.y, 1, bounds.h), borderC)
 
-  var y = bounds.y + PADDING
+  let L = sidebarLayout(panel, bounds)
 
   # Header
-  let headerY = y
-  let headerTextH = measureText(panel.font, "SEARCH").h
-  discard drawText(panel.font, bounds.x + PADDING, headerY + (HEADER_HEIGHT - headerTextH) div 2,
-                   "SEARCH", textC, surface)
+  drawIcon(iiSearch, L.header.x + PADDING, L.header.y + (HEADER_HEIGHT - 16) div 2)
+  let headerTextH = measureText(panel.font, "Search").h
+  discard drawText(panel.font, L.header.x + PADDING + 20, L.header.y + (HEADER_HEIGHT - headerTextH) div 2,
+                   "Search", textC, color(0, 0, 0, 0))
+  fillRect(rect(L.header.x, L.header.y + L.header.h - 1, L.header.w, 1), borderC)
 
-  # Action buttons on right
-  var actionX = bounds.x + bounds.w - PADDING - TOGGLE_SIZE
-  # Clear results
-  let clearBounds = rect(actionX, headerY + (HEADER_HEIGHT - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE)
-  if panel.hoveredButton == 12:
-    fillRect(clearBounds, bgHover)
-  drawIconCentered(iiClose, clearBounds)
-  actionX -= TOGGLE_SIZE + 4
-
-  # Refresh
-  let refreshBounds = rect(actionX, headerY + (HEADER_HEIGHT - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE)
-  if panel.hoveredButton == 11:
-    fillRect(refreshBounds, bgHover)
-  drawIconCentered(iiRefresh, refreshBounds)
-
-  y += HEADER_HEIGHT
+  var clearBtn = newIconButton(iiClose)
+  clearBtn.render(L.headerClear, panel.hoveredButton == 12, bgHover)
+  var refreshBtn = newIconButton(iiRefresh)
+  refreshBtn.render(L.headerRefresh, panel.hoveredButton == 11, bgHover)
 
   # Mode tabs
-  let tabSpacing = 16
-  let fileTabW = measureText(panel.font, "File").w
-  let wsTabW = measureText(panel.font, "Workspace").w
+  for modeInfo in [(panel.mode == smCurrentFile, 9, "File", L.fileTab),
+                   (panel.mode == smWorkspace, 10, "Workspace", L.wsTab)]:
+    let (isActive, hoverId, label, tabRect) = modeInfo
+    if not isActive and panel.hoveredButton == hoverId:
+      fillRect(tabRect, bgHover)
+    let labelColor = if isActive: textC else: textSecondary
+    let ext = measureText(panel.font, label)
+    discard drawText(panel.font, tabRect.x + (tabRect.w - ext.w) div 2,
+                     tabRect.y + (tabRect.h - ext.h) div 2 - 1, label, labelColor, color(0, 0, 0, 0))
+    if isActive:
+      fillRect(rect(tabRect.x, tabRect.y + tabRect.h - 2, tabRect.w, 2), accent)
 
-  let fileTabX = bounds.x + PADDING
-  let fileTabColor = if panel.mode == smCurrentFile: textC else: textSecondary
-  discard drawText(panel.font, fileTabX, y, "File", fileTabColor, surface)
-  if panel.hoveredButton == 9 and panel.mode != smCurrentFile:
-    fillRect(rect(fileTabX, y + MODE_TAB_H - 2, fileTabW, 2), bgHover)
-  elif panel.mode == smCurrentFile:
-    fillRect(rect(fileTabX, y + MODE_TAB_H - 2, fileTabW, 2), accent)
+  # Find input and toggles
+  var findBox = findInputBox(panel)
+  findBox.render(panel.font, L.findInput, panel.hoveredButton == 5, blink, panel.findCursor,
+                 accent, bg, borderC, textC, textSecondary, findInputRightInset(L))
+  drawSearchToggles(panel, panel.font, L.caseToggle, L.regexToggle, L.wordToggle, accent, bgHover, textC)
 
-  let wsTabX = fileTabX + fileTabW + tabSpacing
-  let wsTabColor = if panel.mode == smWorkspace: textC else: textSecondary
-  discard drawText(panel.font, wsTabX, y, "Workspace", wsTabColor, surface)
-  if panel.hoveredButton == 10 and panel.mode != smWorkspace:
-    fillRect(rect(wsTabX, y + MODE_TAB_H - 2, wsTabW, 2), bgHover)
-  elif panel.mode == smWorkspace:
-    fillRect(rect(wsTabX, y + MODE_TAB_H - 2, wsTabW, 2), accent)
-
-  y += MODE_TAB_H + 4
-
-  let inputW = bounds.w - PADDING * 2
-
-  # Find input using widget component
-  let findBounds = rect(bounds.x + PADDING, y, inputW, INPUT_HEIGHT)
-  var findBox = InputBox(text: panel.findText, placeholder: "Find", icon: iiSearch,
-                       focused: panel.focus == 0, showClear: panel.findText.len > 0,
-                       cursorPos: panel.findCursor)
-  let hoveredClear = panel.hoveredButton == 5
-  findBox.render(panel.font, findBounds, hoveredClear, blink, panel.findCursor, accent, bg, borderC, textC, textSecondary)
-
-  # Toggles using widget component
-  var toggleX = findBounds.x + findBounds.w - PADDING - TOGGLE_SIZE + 4
-  var wholeWordToggle = Toggle(active: panel.wholeWord)
-  wholeWordToggle.render(panel.font, rect(toggleX, findBounds.y + (INPUT_HEIGHT - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE),
-                        "W", panel.hoveredButton == 8, accent, bg, bgHover, textC)
-  toggleX -= TOGGLE_SIZE + 2
-
-  var regexToggle = Toggle(active: panel.useRegex)
-  regexToggle.render(panel.font, rect(toggleX, findBounds.y + (INPUT_HEIGHT - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE),
-                    ".*", panel.hoveredButton == 7, accent, bg, bgHover, textC)
-  toggleX -= TOGGLE_SIZE + 2
-
-  var caseToggle = Toggle(active: panel.caseSensitive)
-  caseToggle.render(panel.font, rect(toggleX, findBounds.y + (INPUT_HEIGHT - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE),
-                  "Aa", panel.hoveredButton == 6, accent, bg, bgHover, textC)
-
-  y += INPUT_HEIGHT + 4
-
-  # Replace input using widget component
+  # Replace input
   if panel.mode == smCurrentFile:
-    let replaceBounds = rect(bounds.x + PADDING, y, inputW, INPUT_HEIGHT)
-    var replaceBox = InputBox(text: panel.replaceText, placeholder: "Replace", icon: iiNone,
-                            focused: panel.focus == 1, showClear: false,
-                            cursorPos: panel.replaceCursor)
-    replaceBox.render(panel.font, replaceBounds, false, blink, panel.replaceCursor, accent, bg, borderC, textC, textSecondary)
-    y += INPUT_HEIGHT + 4
+    var replaceBox = replaceInputBox(panel)
+    replaceBox.render(panel.font, L.replaceInput, false, blink, panel.replaceCursor,
+                      accent, bg, borderC, textC, textSecondary)
 
-  # Action row using widget components
-  let actionY = y
-  var btnX = bounds.x + PADDING
-
-  # Prev button
+  # Action row
   var prevBtn = newIconButton(iiArrowUp)
-  let prevBounds = rect(btnX, actionY + (ACTION_BTN_H - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE)
-  prevBtn.render(prevBounds, panel.hoveredButton == 0, bgHover)
-  btnX += TOGGLE_SIZE + 4
-
-  # Next button
+  prevBtn.render(L.prevBtn, panel.hoveredButton == 0, bgHover)
   var nextBtn = newIconButton(iiArrowDown)
-  let nextBounds = rect(btnX, actionY + (ACTION_BTN_H - TOGGLE_SIZE) div 2, TOGGLE_SIZE, TOGGLE_SIZE)
-  nextBtn.render(nextBounds, panel.hoveredButton == 1, bgHover)
-  btnX += TOGGLE_SIZE + 4
+  nextBtn.render(L.nextBtn, panel.hoveredButton == 1, bgHover)
 
+  var lastBtnRight = L.nextBtn.x + L.nextBtn.w
   if panel.mode == smCurrentFile:
-    # Replace button
     var replaceBtn = newActionButton("Replace")
-    let repBtnBounds = rect(btnX, actionY + (ACTION_BTN_H - TOGGLE_SIZE) div 2, 52, TOGGLE_SIZE)
-    replaceBtn.render(panel.font, repBtnBounds, panel.hoveredButton == 2, surface, bgHover, textC)
-    btnX += 52 + 4
-
-    # Replace All button
+    replaceBtn.render(panel.font, L.replaceBtn, panel.hoveredButton == 2, bg, bgHover, textC)
     var replaceAllBtn = newActionButton("Replace All")
-    let repAllBounds = rect(btnX, actionY + (ACTION_BTN_H - TOGGLE_SIZE) div 2, 66, TOGGLE_SIZE)
-    replaceAllBtn.render(panel.font, repAllBounds, panel.hoveredButton == 3, surface, bgHover, textC)
-    btnX += 66 + 4
+    replaceAllBtn.render(panel.font, L.replaceAllBtn, panel.hoveredButton == 3, bg, bgHover, textC)
+    lastBtnRight = L.replaceAllBtn.x + L.replaceAllBtn.w
 
   # Match count / error
-  let countText = panel.formatSearchCounter()
+  let countText = if panel.findText.len > 0 or panel.errorText.len > 0: panel.formatSearchCounter() else: ""
   if countText.len > 0:
-    let countW = measureText(panel.font, countText).w
-    let countX = max(bounds.x + bounds.w - PADDING - countW, btnX + 8)
-    let countTextH = measureText(panel.font, countText).h
-    let countColor = if panel.errorText.len > 0: errorColor else: textSecondary
-    # Erase the area behind the counter so it remains readable over buttons.
-    fillRect(rect(countX - 2, actionY + (ACTION_BTN_H - countTextH) div 2 - 1,
-                  countW + 4, countTextH + 2), surface)
-    discard drawText(panel.font, countX, actionY + (ACTION_BTN_H - countTextH) div 2,
-                     countText, countColor, surface)
+    let maxCountW = bounds.x + bounds.w - PADDING - (lastBtnRight + 8)
+    let displayCount = truncateTextToWidth(countText, panel.font, maxCountW)
+    if maxCountW > 0 and displayCount.len > 0:
+      let countW = measureText(panel.font, displayCount).w
+      let countH = measureText(panel.font, displayCount).h
+      let countColor = if panel.errorText.len > 0: errorColor else: textSecondary
+      discard drawText(panel.font, bounds.x + bounds.w - PADDING - countW,
+                       L.prevBtn.y + (ACTION_BTN_H - countH) div 2,
+                       displayCount, countColor, color(0, 0, 0, 0))
 
-  y += ACTION_BTN_H + 6
-
-  # Divider
-  let dividerY = y
-  fillRect(rect(bounds.x + PADDING, dividerY, bounds.w - PADDING * 2, 1), borderC)
+  # Divider above results
+  fillRect(rect(L.results.x, L.results.y - 1, L.results.w, 1), borderC)
 
   # Results List
-  let resultsY = dividerY + 7
-  let resultsH = bounds.y + bounds.h - resultsY
+  let resultsY = L.results.y
+  let resultsH = L.results.h
   if resultsH > 0:
     saveState()
-    setClipRect(rect(bounds.x, resultsY, bounds.w, resultsH))
+    setClipRect(L.results)
 
-    var itemY = resultsY - panel.resultScroll
+    let rowTextYOff = (RESULT_ITEM_HEIGHT - measureText(panel.font, "M").h) div 2
 
     case panel.mode
     of smCurrentFile:
       panel.resultMaxScroll = max(0, panel.matches.len * RESULT_ITEM_HEIGHT - resultsH)
-      panel.resultScroll = min(panel.resultScroll, panel.resultMaxScroll)
+      panel.resultScroll = clamp(panel.resultScroll, 0, panel.resultMaxScroll)
+      var itemY = resultsY - panel.resultScroll
 
       var text = ""
       if ed != nil:
@@ -1228,8 +1153,12 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
       for i, m in panel.matches:
         let rowBounds = rect(bounds.x, itemY, bounds.w, RESULT_ITEM_HEIGHT)
         if rowBounds.y + rowBounds.h > resultsY and rowBounds.y < resultsY + resultsH:
-          if i == panel.currentMatchIndex:
-            fillRect(rowBounds, accent)
+          let isCurrent = i == panel.currentMatchIndex
+          if isCurrent:
+            fillRect(rowBounds, currentTheme.getColor(tcSelection))
+            fillRect(rect(rowBounds.x, rowBounds.y, 2, rowBounds.h), accent)
+          elif i == panel.hoveredResult:
+            fillRect(rowBounds, bgHover)
 
           let (lineNum, col) = lineColAtPos(text, m.a)
           var lineStart = m.a - col
@@ -1239,23 +1168,21 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
           let lineContent = text[lineStart ..< lineEnd]
           let lineNumStr = $(lineNum + 1) & ": "
           let numW = measureText(panel.font, lineNumStr).w
-          let rowBg = if i == panel.currentMatchIndex: accent else: surface
-          discard drawText(panel.font, bounds.x + PADDING, itemY + 4, lineNumStr, textSecondary, rowBg)
+          discard drawText(panel.font, bounds.x + PADDING, itemY + rowTextYOff, lineNumStr,
+                           textSecondary, color(0, 0, 0, 0))
 
           let maxTextW = bounds.w - PADDING * 2 - numW - SCROLLBAR_WIDTH
-          # Highlight match
           let matchColInLine = m.a - lineStart
           let matchLenInLine = m.b - m.a + 1
           var displayText = lineContent
           displayText = truncateTextToWidth(displayText, panel.font, maxTextW)
-          # Adjust for truncation
           var hlStart = matchColInLine
           var hlLen = matchLenInLine
           if hlStart + hlLen > displayText.len:
             hlLen = displayText.len - hlStart
           if hlStart < 0: hlStart = 0
-          drawMatchText(panel.font, bounds.x + PADDING + numW, itemY + 4,
-                        displayText, hlStart, hlLen, textC, matchHighlightColor, rowBg)
+          drawMatchText(panel.font, bounds.x + PADDING + numW, itemY + rowTextYOff,
+                        displayText, hlStart, hlLen, textC, accent, color(0, 0, 0, 0))
         itemY += RESULT_ITEM_HEIGHT
 
     of smWorkspace:
@@ -1266,7 +1193,8 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
         if group.expanded:
           totalContentH += group.matchIndices.len * RESULT_ITEM_HEIGHT
       panel.resultMaxScroll = max(0, totalContentH - resultsH)
-      panel.resultScroll = min(panel.resultScroll, panel.resultMaxScroll)
+      panel.resultScroll = clamp(panel.resultScroll, 0, panel.resultMaxScroll)
+      var itemY = resultsY - panel.resultScroll
 
       for gi, group in panel.workspaceGroups:
         # File group header
@@ -1284,7 +1212,7 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
           let groupText = displayPath & " (" & $group.matchIndices.len & ")"
           let groupTextH = measureText(panel.font, groupText).h
           discard drawText(panel.font, bounds.x + PADDING + 20, itemY + (FILE_GROUP_H - groupTextH) div 2,
-                           groupText, textC, if gi == panel.hoveredGroupIndex: bgHover else: surface)
+                           groupText, textC, color(0, 0, 0, 0))
         itemY += FILE_GROUP_H
 
         if group.expanded:
@@ -1297,9 +1225,9 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
 
               let lineNumStr = $(m.line + 1) & ": "
               let numW = measureText(panel.font, lineNumStr).w
-              let rowBg = if mi == panel.hoveredResult: bgHover else: surface
               let contentX = bounds.x + PADDING + 20
-              discard drawText(panel.font, contentX, itemY + 4, lineNumStr, textSecondary, rowBg)
+              discard drawText(panel.font, contentX, itemY + rowTextYOff, lineNumStr,
+                               textSecondary, color(0, 0, 0, 0))
 
               let maxPreviewW = bounds.w - PADDING * 2 - 20 - numW - SCROLLBAR_WIDTH
               var displayPreview = m.preview
@@ -1310,8 +1238,8 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
               if hlStart + hlLen > displayPreview.len:
                 hlLen = displayPreview.len - hlStart
               if hlStart < 0: hlLen = 0
-              drawMatchText(panel.font, contentX + numW, itemY + 4,
-                            displayPreview, hlStart, hlLen, textC, matchHighlightColor, rowBg)
+              drawMatchText(panel.font, contentX + numW, itemY + rowTextYOff,
+                            displayPreview, hlStart, hlLen, textC, accent, color(0, 0, 0, 0))
             itemY += RESULT_ITEM_HEIGHT
 
     # Scrollbar
@@ -1371,7 +1299,7 @@ proc renderBottomResults*(panel: var SearchPanel; font: Font; bounds: Rect;
     let groupBounds = rect(bounds.x, itemY, bounds.w, headerH)
     fillRect(groupBounds, bg)
     drawIcon(iiChevronDown, bounds.x + PADDING, itemY + (headerH - 16) div 2)
-    discard drawText(font, bounds.x + PADDING + 20, itemY + 3, headerText, textC, bg)
+    discard drawText(font, bounds.x + PADDING + 20, itemY + 3, headerText, textC, color(0, 0, 0, 0))
     itemY += headerH
 
     if itemY > bounds.y + bounds.h:
@@ -1383,12 +1311,11 @@ proc renderBottomResults*(panel: var SearchPanel; font: Font; bounds: Rect;
       if rowBounds.y >= bounds.y + bounds.h:
         break
 
-      let rowBg = surface
       let metaText = "  line " & $(m.line + 1) & ", col " & $(m.col + 1) & "  "
       let metaW = measureText(font, metaText).w
       let contentX = bounds.x + PADDING + 20
 
-      discard drawText(font, contentX, itemY + 4, metaText, textSecondary, rowBg)
+      discard drawText(font, contentX, itemY + 4, metaText, textSecondary, color(0, 0, 0, 0))
 
       let maxPreviewW = bounds.w - PADDING * 2 - 20 - metaW - SCROLLBAR_WIDTH
       var displayPreview = m.preview
@@ -1399,7 +1326,8 @@ proc renderBottomResults*(panel: var SearchPanel; font: Font; bounds: Rect;
         hlLen = displayPreview.len - hlStart
       if hlStart < 0: hlLen = 0
       drawMatchText(font, contentX + metaW, itemY + 4,
-                    displayPreview, hlStart, hlLen, textC, matchHighlightColor, rowBg)
+                    displayPreview, hlStart, hlLen, textC,
+                    currentTheme.getColor(tcAccent), color(0, 0, 0, 0))
       itemY += RESULT_ITEM_HEIGHT
 
   restoreState()

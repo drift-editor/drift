@@ -24,6 +24,7 @@ type
   Toggle* = object
     active*: bool
     hovered*: bool
+    icon*: IconId = iiNone
 
   IconButton* = object
     icon*: IconId
@@ -41,51 +42,68 @@ const
 proc newInputBox*(text = "", placeholder = "", icon = iiSearch, cursorPos = 0): InputBox =
   InputBox(text: text, placeholder: placeholder, icon: icon, cursorPos: cursorPos)
 
-proc render*(box: InputBox; font: Font; bounds: Rect; hovered, blink: bool; cursorPosOverride: int = -1; accent, bg, borderC, textC, placeholderC: Color) =
-  let inputBg = if box.focused: bg else: currentTheme.getColor(tcSurface)
+proc inputClearRect*(bounds: Rect; rightInset = 0): Rect =
+  rect(bounds.x + bounds.w - rightInset - 24, bounds.y + (bounds.h - 20) div 2, 20, 20)
+
+proc inputTextMetrics(box: InputBox; font: Font; bounds: Rect; rightInset: int): tuple[textX, textW, firstChar: int] =
+  result.textX = if box.icon != iiNone: bounds.x + 26 else: bounds.x + 8
+  let rightEdge = if box.showClear and box.text.len > 0:
+    inputClearRect(bounds, rightInset).x - 4
+  else:
+    bounds.x + bounds.w - rightInset - 6
+  result.textW = max(0, rightEdge - result.textX)
+  result.firstChar = 0
+  let cpos = clamp(box.cursorPos, 0, box.text.len)
+  if box.focused and measureText(font, box.text[0 ..< cpos]).w > result.textW - 4:
+    while result.firstChar < cpos and
+        measureText(font, box.text[result.firstChar ..< cpos]).w > result.textW - 4:
+      inc result.firstChar
+
+proc render*(box: InputBox; font: Font; bounds: Rect; hovered, blink: bool; cursorPosOverride: int = -1; accent, bg, borderC, textC, placeholderC: Color; rightInset: int = 0) =
+  let inputBg = bg
   fillRect(bounds, inputBg)
-  fillRect(rect(bounds.x, bounds.y + bounds.h - 1, bounds.w, 1),
-         if box.focused: accent else: borderC)
+  drawFrame(bounds, if box.focused: accent else: borderC)
 
   if box.icon != iiNone:
-    drawIcon(box.icon, bounds.x + 4, bounds.y + (bounds.h - 16) div 2)
+    drawIcon(box.icon, bounds.x + 6, bounds.y + (bounds.h - 16) div 2)
 
-  let clearW = if box.showClear: 20 + WidgetPadding * 2 else: 0
-  let textX = if box.icon != iiNone: bounds.x + 4 + 16 + 4 else: bounds.x + 4
-  let leftMargin = textX - bounds.x
-  let textAreaW = bounds.w - leftMargin - 20 - WidgetPadding * 2 - clearW
-  let display = if box.text.len > 0: box.text else: box.placeholder
-  let color = if box.text.len > 0: textC else: placeholderC
+  let m = inputTextMetrics(box, font, bounds, rightInset)
+  let display = if box.text.len > 0: box.text[m.firstChar .. ^1] else: box.placeholder
+  let textColor = if box.text.len > 0: textC else: placeholderC
   var textClip = display
-  while textClip.len > 0 and measureText(font, textClip).w > textAreaW:
+  while textClip.len > 0 and measureText(font, textClip).w > m.textW:
     textClip.setLen(textClip.len - 1)
-  let textH = measureText(font, display).h
+  let textH = measureText(font, "M").h
   let textY = bounds.y + (bounds.h - textH) div 2
-  discard drawText(font, textX, textY, textClip, color, inputBg)
+  discard drawText(font, m.textX, textY, textClip, textColor, color(0, 0, 0, 0))
 
   if box.focused and blink:
     let cpos = clamp(cursorPosOverride, 0, box.text.len)
-    var cursorText = box.text[0..<min(cpos, box.text.len)]
-    while cursorText.len > 0 and measureText(font, cursorText).w > textAreaW:
-      cursorText.setLen(cursorText.len - 1)
-    let cursorX = textX + measureText(font, cursorText).w
-    let cursorH = measureText(font, "M").h
-    let cursorY = bounds.y + (bounds.h - cursorH) div 2
-    fillRect(rect(cursorX, cursorY, 2, cursorH), textC)
+    let beforeCursor = box.text[m.firstChar ..< max(m.firstChar, cpos)]
+    let cursorX = m.textX + measureText(font, beforeCursor).w
+    let cursorH = textH + 2
+    fillRect(rect(min(cursorX, m.textX + m.textW - 2), bounds.y + (bounds.h - cursorH) div 2, 2, cursorH), accent)
 
   if box.showClear and box.text.len > 0:
-    let textEndX = textX + textAreaW
-    let clearBounds = rect(textEndX + 4, bounds.y + (bounds.h - 20) div 2, 20, 20)
+    let clearBounds = inputClearRect(bounds, rightInset)
     if hovered:
       fillRect(clearBounds, currentTheme.getColor(tcSurfaceHover))
     drawIconCentered(iiClose, clearBounds)
+
+proc inputCursorIndexAt*(box: InputBox; font: Font; bounds: Rect; clickX: int; rightInset: int = 0): int =
+  let m = inputTextMetrics(box, font, bounds, rightInset)
+  result = box.text.len
+  for i in m.firstChar ..< box.text.len:
+    if measureText(font, box.text[m.firstChar ..< i + 1]).w > clickX - m.textX:
+      result = i
+      return
 
 proc handleMouse*(box: var InputBoxState; e: Event; bounds: Rect; editableWidth: int): bool =
   if e.kind == MouseDownEvent or e.kind == MouseMoveEvent:
     box.hovered = bounds.contains(point(e.x, e.y))
   if e.kind == MouseDownEvent and box.hovered:
-    let textX = if box.icon != iiNone: bounds.x + 4 + 16 + 4 else: bounds.x + 4
-    if box.showClear and box.text.len > 0 and e.x >= bounds.x + bounds.w - 20 - WidgetPadding:
+    let textX = if box.icon != iiNone: bounds.x + 26 else: bounds.x + 8
+    if box.showClear and box.text.len > 0 and inputClearRect(bounds).contains(point(e.x, e.y)):
       box.text.setLen(0)
       return true
     if e.x >= textX and e.x < textX + editableWidth:
@@ -96,14 +114,19 @@ proc newToggle*(active = false): Toggle =
   Toggle(active: active)
 
 proc render*(toggle: Toggle; font: Font; bounds: Rect; text: string; hovered: bool; accent, bg, bgHover, textC: Color) =
-  let toggleBg = if toggle.active: accent
-               elif hovered: bgHover
-               else: bg
-  fillRect(bounds, toggleBg)
-  let fg = if toggle.active: bg else: textC
-  if text.len > 0:
-    let th = measureText(font, text).h
-    discard drawText(font, bounds.x + 4, bounds.y + (bounds.h - th) div 2, text, fg, toggleBg)
+  let fg = if toggle.active: color(255, 255, 255, 255)
+           elif hovered: textC
+           else: currentTheme.getColor(tcTextSecondary)
+  if toggle.active:
+    fillRect(bounds, selectedRowBackground(accent))
+  elif hovered:
+    fillRect(bounds, bgHover)
+  if toggle.icon != iiNone:
+    drawIconCentered(toggle.icon, bounds)
+  elif text.len > 0:
+    let ext = measureText(font, text)
+    discard drawText(font, bounds.x + (bounds.w - ext.w) div 2, bounds.y + (bounds.h - ext.h) div 2,
+                     text, fg, color(0, 0, 0, 0))
 
 proc handleMouse*(toggle: var Toggle; e: Event; bounds: Rect): bool =
   if e.kind == MouseDownEvent and bounds.contains(point(e.x, e.y)):
@@ -129,13 +152,18 @@ proc handleMouse*(btn: var IconButton; e: Event; bounds: Rect): bool =
 proc newActionButton*(text: string): ActionButton =
   ActionButton(text: text)
 
+proc actionButtonWidth*(font: Font; text: string): int =
+  measureText(font, text).w + 16
+
 proc render*(btn: ActionButton; font: Font; bounds: Rect; hovered: bool; bg, bgHover, textC: Color) =
-  let buttonBg = if hovered: bgHover else: bg
+  let borderC = currentTheme.getColor(tcBorder)
+  let buttonBg = if hovered: bgHover else: currentTheme.getColor(tcBackground)
   fillRect(bounds, buttonBg)
-  let th = measureText(font, btn.text).h
-  let tx = bounds.x + (bounds.w - measureText(font, btn.text).w) div 2
-  let ty = bounds.y + (bounds.h - th) div 2
-  discard drawText(font, tx, ty, btn.text, textC, buttonBg)
+  drawFrame(bounds, borderC)
+  let ext = measureText(font, btn.text)
+  let tx = bounds.x + (bounds.w - ext.w) div 2
+  let ty = bounds.y + (bounds.h - ext.h) div 2
+  discard drawText(font, tx, ty, btn.text, textC, color(0, 0, 0, 0))
 
 proc handleMouse*(btn: var ActionButton; e: Event; bounds: Rect): bool =
   if e.kind == MouseDownEvent and bounds.contains(point(e.x, e.y)):
