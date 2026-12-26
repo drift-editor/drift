@@ -1,4 +1,4 @@
-import std/os
+import std/times
 import uirelays/screen
 import ../src/widgets/synedit
 import ../src/editor/buffer_search
@@ -79,5 +79,86 @@ panel.findText = "["
 panel.findAll(addr editor)
 assertEq(panel.errorText, "Invalid regex", "invalid regex reported")
 assertEq(panel.matches.len, 0, "invalid regex has no matches")
+
+# --- Regex bounds are exact and case sensitivity is honored ---
+let reRange = findHits("abcdef", "bc", {useRegex})
+assertEq(reRange.len, 1, "regex match count")
+assertEq(reRange[0].a, 1, "regex inclusive start")
+assertEq(reRange[0].b, 2, "regex inclusive end (no truncation)")
+let digitHit = findHits("abc123", "\\d+", {useRegex})[0]
+assertEq(digitHit.b - digitHit.a + 1, 3, "regex matchLen covers full \\d+ match")
+assertEq(findHits("Foo foo FOO", "foo", {ignoreCase, useRegex}).len, 3, "regex honors ignoreCase")
+assertEq(findHits("Foo foo FOO", "foo", {useRegex}).len, 1, "regex case sensitive default")
+assertEq(findHits("ÄPFEL", "äpfel", {ignoreCase, useRegex}).len, 1, "regex unicode case folding via (*U)")
+assertEq(findHits("foo foobar", "foo", {useRegex, wordBoundary}).len, 1, "regex whole word option")
+
+# --- Single-character queries do not force whole-word matching ---
+assertEq(findHits("cat a bar a2", "a", {}).len, 4, "single char query matches inside words by default")
+assertEq(findHits("cat a bar a2", "a", {wordBoundary}).len, 1, "single char query with whole word")
+
+# --- Regex replacement with $groups, optional groups, and template edits ---
+proc newRegexReplacePanel(query, repl: string; ed: ptr SynEdit): SearchPanel =
+  result = newSearchPanel(Font(0), FontMetrics())
+  result.mode = smCurrentFile
+  result.useRegex = true
+  result.findText = query
+  result.replaceText = repl
+  result.findAll(ed)
+
+var reEd = createSynEdit(Font(0))
+reEd.setText("abc-12 def-34")
+var rp = newRegexReplacePanel("(\\w+)-(\\d+)", "$2:$1", addr reEd)
+assertEq(rp.matches.len, 2, "regex groups find both matches")
+assertEq(rp.replaceAll(addr reEd), 2, "regex replace all count")
+assertEq(reEd.fullText(), "12:abc 34:def", "regex $1/$2 per-match expansion")
+
+reEd.setText("abc-12")
+rp = newRegexReplacePanel("(?<w>\\w+)-(?<n>\\d+)", "${w}/$n/$0", addr reEd)
+discard rp.replaceAll(addr reEd)
+assertEq(reEd.fullText(), "abc/12/abc-12", "named, numeric and $0 expansion")
+
+reEd.setText("b ab")
+rp = newRegexReplacePanel("(a)?b", "[$1]", addr reEd)
+discard rp.replaceAll(addr reEd)
+assertEq(reEd.fullText(), "[] [a]", "unmatched optional group expands to empty without Defect crash")
+
+reEd.setText("b")
+rp = newRegexReplacePanel("(b)", "$1$$$99$99999999999999999999", addr reEd)
+discard rp.replaceAll(addr reEd)
+assertEq(reEd.fullText(), "b$$99$99999999999999999999", "literal dollar and unknown group refs never crash")
+
+reEd.setText("b")
+rp = newRegexReplacePanel("(?<w>b)", "$w", addr reEd)
+rp.replaceText = "X$w"
+discard rp.replaceCurrent(addr reEd)
+assertEq(reEd.fullText(), "Xb", "replaceText edited after find uses updated template")
+
+reEd.setText("ab")
+rp = newRegexReplacePanel("(a)(b)", "", addr reEd)
+discard rp.replaceCurrent(addr reEd)
+assertEq(reEd.fullText(), "", "empty replacement deletes match")
+
+reEd.setText("aa")
+var plainPanel = newSearchPanel(Font(0), FontMetrics())
+plainPanel.mode = smCurrentFile
+plainPanel.findText = "a"
+plainPanel.replaceText = "$1"
+plainPanel.findAll(addr reEd)
+discard plainPanel.replaceAll(addr reEd)
+assertEq(reEd.fullText(), "$1$1", "non-regex replacement keeps $ literal")
+
+# --- Catastrophic regex backtracking is bounded by match limit ---
+var limitEd = createSynEdit(Font(0))
+limitEd.setText("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" & "b")
+var limitPanel = newSearchPanel(Font(0), FontMetrics())
+limitPanel.mode = smCurrentFile
+limitPanel.useRegex = true
+limitPanel.findText = "(a+)+$"
+let t0 = times.cpuTime()
+limitPanel.findAll(addr limitEd)
+let elapsedSec = times.cpuTime() - t0
+assertEq(limitPanel.matches.len, 0, "ReDoS pattern yields no completed hits")
+assertEq(limitPanel.errorText.len > 0, true, "ReDoS limit surfaces error text")
+assertEq(elapsedSec < 5.0, true, "match limit aborts ReDoS quickly")
 
 echo "All buffer search tests passed!"

@@ -1,8 +1,10 @@
+import std/[os, unicode]
 import uirelays/coords
 import uirelays/screen
 import uirelays/input
 import widgets/synedit
 import ../src/ui/search_panel
+import ../src/widgets/widgets
 import ../src/app/app_layout
 import ../src/core/config
 
@@ -254,5 +256,104 @@ assertEq(SidebarWidth >= MinSidebarWidth, true, "default sidebar width meets min
 let minSidebarL = sidebarLayout(hitPanel, rect(0, 0, MinSidebarWidth, 500))
 assertEq(minSidebarL.replaceAllBtn.x + minSidebarL.replaceAllBtn.w < MinSidebarWidth,
          true, "replace all button stays inside minimum sidebar width")
+
+# --- UTF-8 rune-aware cursor movement, backspace, and clamped insertion ---
+proc makeTextEvent(s: string): Event =
+  result = Event(kind: TextInputEvent)
+  for i in 0 ..< 4:
+    result.text[i] = if i < s.len: s[i] else: '\0'
+
+var utfPanel = newSearchPanel(Font(0), FontMetrics())
+utfPanel.isVisible = true
+utfPanel.focus = 0
+utfPanel.findText = "αβγ"  # 6 bytes, 2 bytes per rune
+utfPanel.findCursor = utfPanel.findText.len
+discard utfPanel.handleInput(nil, Event(kind: KeyDownEvent, key: KeyBackspace))
+assertEq(utfPanel.findText, "αβ", "backspace removes whole multi-byte rune")
+assertEq(utfPanel.findCursor, 4, "cursor after backspace on rune boundary")
+discard utfPanel.handleInput(nil, Event(kind: KeyDownEvent, key: KeyLeft))
+assertEq(utfPanel.findCursor, 2, "left moves by one rune")
+discard utfPanel.handleInput(nil, makeTextEvent("X"))
+assertEq(utfPanel.findText, "αXβ", "insert at cursor position")
+assertEq(utfPanel.findCursor, 3, "cursor advances past inserted byte length")
+utfPanel.findCursor = 999
+discard utfPanel.handleInput(nil, makeTextEvent("Z"))
+assertEq(utfPanel.findText, "αXβZ", "out-of-range cursor clamped to text end on insert")
+discard utfPanel.handleInput(nil, Event(kind: KeyDownEvent, key: KeyRight))
+assertEq(utfPanel.findCursor, utfPanel.findText.len, "right cursor clamped to text length")
+
+# --- Paste inserts at cursor on a single line without polluting history ---
+var savedCbText = ""
+clipboardRelays = ClipboardRelays(
+  getText: proc (): string = savedCbText,
+  putText: proc (s: string) = discard)
+utfPanel.findText = "ab"
+utfPanel.findCursor = 1
+utfPanel.searchHistory = @[]
+savedCbText = "X\nY"
+let pasteMod = when defined(macosx): GuiPressed else: CtrlPressed
+discard utfPanel.handleInput(nil, Event(kind: KeyDownEvent, key: KeyV, mods: {pasteMod}))
+assertEq(utfPanel.findText, "aXYb", "paste inserts single-line text at cursor")
+assertEq(utfPanel.findCursor, 3, "paste advances cursor by inserted length")
+
+# Typing text input must not push every keystroke into history.
+utfPanel.searchHistory = @[]
+utfPanel.findText = ""
+utfPanel.findCursor = 0
+for ch in ["n", "ne", "nee"]:
+  discard utfPanel.handleInput(nil, makeTextEvent(ch))
+assertEq(utfPanel.searchHistory.len, 0, "typing does not push intermediate prefixes to history")
+
+# --- Alt+C shortcut swallows the Cocoa dead-key text event (ç) ---
+var altPanel = newSearchPanel(Font(0), FontMetrics())
+altPanel.isVisible = true
+altPanel.focus = 0
+altPanel.findText = "abc"
+altPanel.findCursor = 3
+discard altPanel.handleInput(nil, Event(kind: KeyDownEvent, key: KeyC, mods: {AltPressed}))
+assertEq(altPanel.caseSensitive, true, "alt-C toggles case option")
+let cedBefore = altPanel.findText
+discard altPanel.handleInput(nil, makeTextEvent("\xc3\xa7"))
+assertEq(altPanel.findText, cedBefore, "following ç text input from Alt+C is swallowed")
+discard altPanel.handleInput(nil, makeTextEvent("d"))
+assertEq(altPanel.findText, cedBefore & "d", "next normal character after Alt shortcut is not swallowed")
+
+# --- Workspace search debounces keystrokes and separates status from error text ---
+let wsTmp = getTempDir() / "drift_ws_debounce_test"
+if dirExists(wsTmp): removeDir(wsTmp)
+createDir(wsTmp)
+writeFile(wsTmp / "a.txt", "needle one\nneedle two\n")
+
+var wsPanel = newSearchPanel(Font(0), FontMetrics())
+wsPanel.isVisible = true
+wsPanel.mode = smWorkspace
+wsPanel.workspaceRoot = wsTmp
+wsPanel.focus = 0
+for ch in ["n", "e", "e"]:
+  discard wsPanel.handleInput(nil, makeTextEvent(ch))
+assertEq(wsPanel.findText, "nee", "workspace typing accumulates characters")
+assertEq(wsPanel.workspaceSearchPending, true, "workspace typing schedules debounced search")
+assertEq(wsPanel.workspaceSearchInProgress, false, "workspace search does not start synchronously per keystroke")
+wsPanel.workspaceSearchDueTick = 0
+wsPanel.pollWorkspaceSearch()
+var wsGuard = 0
+while wsPanel.workspaceSearchInProgress and wsGuard < 10000:
+  if wsPanel.statusText == "Searching...":
+    assertEq(wsPanel.errorText, "", "searching status is not stored as errorText")
+  wsPanel.pollWorkspaceSearch()
+  inc wsGuard
+assertEq(wsPanel.workspaceSearchInProgress, false, "workspace debounced search completes")
+assertEq(wsPanel.errorText, "", "completed workspace search has no error text")
+assertEq(wsPanel.statusText, "", "status text cleared after completion")
+assertEq(wsPanel.workspaceMatches.len, 2, "debounced workspace search finds matches in file")
+removeDir(wsTmp)
+
+fontRelays.measureText = proc (f: Font; text: string): TextExtent {.nimcall.} =
+  TextExtent(w: text.runeLen * 10, h: 16)
+let fitted = fitTextToWidth(Font(0), "éééé", 20)
+assertEq(fitted, "éé", "fitTextToWidth fits whole runes only")
+assertEq(validateUtf8(fitted), -1, "fitTextToWidth output is valid UTF-8")
+assertEq(fitTextToWidth(Font(0), "éé", 20), "éé", "fitTextToWidth short-circuits when text already fits")
+assertEq(fitTextToWidth(Font(0), "éé", 5), "", "fitTextToWidth returns empty when narrower than one rune")
 
 echo "All search panel tests passed!"

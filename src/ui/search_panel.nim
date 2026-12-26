@@ -32,9 +32,10 @@ type
   WorkspaceMatch* = object
     path*: string
     line*: int             # 0-based
-    col*: int              # 0-based
+    col*: int              # 0-based byte column in the original line
     matchLen*: int
     preview*: string
+    previewCol*: int       # byte offset of match start within `preview`
 
   WorkspaceFileGroup* = object
     path*: string
@@ -71,14 +72,20 @@ type
     resultScroll*: int = 0
     resultMaxScroll*: int = 0
     errorText*: string = ""
+    statusText*: string = ""
+    workspaceSearchPending*: bool = false
+    workspaceSearchDueTick*: int = 0
+    altToggleTick*: int = -1
     # transient mouse state
     hoveredButton*: int = -1
     hoverInput*: bool = false
     hoveredResult*: int = -1
     hoveredGroupIndex*: int = -1
-    # Cached text
+    # Cached text and line-start offsets (computed once per buffer version)
     lastText*: string = ""
-    lastCacheId*: int = 0
+    lastCacheId*: int = -1
+    lineOffsets*: seq[int] = @[0]
+    lineOffsetsCacheId*: int = -1
     bounds*: Rect
     # cursor blink
     cursorVisible*: bool = true
@@ -162,22 +169,29 @@ proc formatSearchCounter*(panel: SearchPanel): string =
     result = $panel.workspaceMatches.len & " results"
 
 proc buildWorkspaceGroups(panel: var SearchPanel)
+proc findAll*(panel: var SearchPanel; ed: ptr SynEdit)
 
 proc stopWorkspaceSearch*(panel: var SearchPanel) =
+  panel.workspaceSearchPending = false
   if panel.workspaceSearchInProgress or panel.dirSearch.active:
     panel.dirSearch.stop()
   panel.workspaceSearchInProgress = false
 
 proc finishWorkspaceSearch(panel: var SearchPanel; stopped: bool) =
+  panel.workspaceSearchPending = false
   if panel.dirSearch.active:
     panel.dirSearch.stop()
   panel.workspaceSearchInProgress = false
   panel.workspaceSummary = panel.dirSearch.summary(stopped)
   panel.buildWorkspaceGroups()
-  panel.errorText = if panel.workspaceMatches.len > 0: "" else: "No matches"
+  panel.statusText = if panel.dirSearch.limitHit: "Match limit reached" else: ""
+  panel.errorText = ""
 
 proc pollWorkspaceSearch*(panel: var SearchPanel) =
-  ## Advance the incremental directory search a bounded slice per frame.
+  ## Fire any debounced workspace query and advance directory search a bounded slice.
+  if panel.workspaceSearchPending and getTicks() >= panel.workspaceSearchDueTick:
+    panel.workspaceSearchPending = false
+    panel.findAll(nil)
   if not panel.workspaceSearchInProgress:
     return
   if not panel.dirSearch.active:
@@ -193,6 +207,7 @@ proc pollWorkspaceSearch*(panel: var SearchPanel) =
         col: m.col,
         matchLen: m.matchLen,
         preview: m.preview,
+        previewCol: m.previewCol,
       )
       added = true
   if added:
@@ -264,13 +279,14 @@ proc updateMarkers(panel: var SearchPanel; ed: ptr SynEdit) =
 proc goToCurrentMatch(panel: var SearchPanel; ed: ptr SynEdit) =
   panel.updateMarkers(ed)
   if ed != nil and panel.currentMatchIndex >= 0 and panel.currentMatchIndex < panel.matches.len:
-    ed[].gotoPos(panel.matches[panel.currentMatchIndex].a)
+    ed[].gotoOffset(panel.matches[panel.currentMatchIndex].a)
 
 proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
   if ed != nil:
     panel.lastCacheId = ed[].cacheId
   panel.stopWorkspaceSearch()
   panel.errorText = ""
+  panel.statusText = ""
   panel.matches.setLen(0)
   panel.bufferSearch.clear()
   panel.workspaceMatches.setLen(0)
@@ -285,6 +301,15 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
       ed[].clearMarkers()
     return
 
+  var regexPat: nre.Regex = nil
+  if panel.useRegex:
+    try:
+      regexPat = compileSearchRegex(panel.findText, panel.searchOptions())
+    except RegexError:
+      if ed != nil: ed[].clearMarkers()
+      panel.errorText = "Invalid regex"
+      return
+
   case panel.mode
   of smCurrentFile:
     if ed == nil:
@@ -292,12 +317,12 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
     ed[].clearMarkers()
     try:
       panel.bufferSearch.run(ed[], panel.findText, panel.searchOptions(),
-                             panel.replaceText)
+                             panel.replaceText, regexPat)
     except RegexError:
       panel.bufferSearch.clear()
       panel.matches.setLen(0)
       panel.currentMatchIndex = -1
-      panel.errorText = "Invalid regex"
+      panel.errorText = "Regex search failed (pattern too complex or invalid text)"
       return
     panel.syncBufferSearch()
     panel.goToCurrentMatch(ed)
@@ -318,14 +343,14 @@ proc findAll*(panel: var SearchPanel; ed: ptr SynEdit) =
     try:
       panel.dirSearch = startDirSearch(
         panel.workspaceRoot, panel.findText, panel.searchOptions(),
-        excludes, unsaved)
+        excludes, unsaved, pattern = regexPat)
     except RegexError:
       panel.errorText = "Invalid regex"
       panel.workspaceSearchInProgress = false
       return
     panel.workspaceSearchInProgress = panel.dirSearch.active
     if panel.workspaceSearchInProgress:
-      panel.errorText = "Searching..."
+      panel.statusText = "Searching..."
       panel.workspaceSummary = ""
     else:
       panel.finishWorkspaceSearch(false)
@@ -386,8 +411,11 @@ proc replaceAll*(panel: var SearchPanel; ed: ptr SynEdit): int =
   panel.bufferSearch.setReplacement(panel.replaceText)
   result = 0
   panel.bufferSearch.rewind(toLast = false)
-  while panel.bufferSearch.replaceActive(ed[]):
-    inc result
+  try:
+    while panel.bufferSearch.replaceActive(ed[]):
+      inc result
+  except RegexError:
+    panel.errorText = "Regex replace failed"
   if result > 0:
     ed[].markChanged()
   panel.bufferSearch.clear()
@@ -403,7 +431,11 @@ proc replaceCurrent*(panel: var SearchPanel; ed: ptr SynEdit): bool =
   if panel.bufferSearch.hits.len == 0:
     return false
   panel.bufferSearch.setReplacement(panel.replaceText)
-  if not panel.bufferSearch.replaceActive(ed[]):
+  try:
+    if not panel.bufferSearch.replaceActive(ed[]):
+      return false
+  except RegexError:
+    panel.errorText = "Regex replace failed"
     return false
   ed[].markChanged()
   panel.syncBufferSearch()
@@ -441,6 +473,8 @@ proc showInline*(panel: var SearchPanel; ed: ptr SynEdit) =
 
 proc hide*(panel: var SearchPanel; ed: ptr SynEdit) =
   panel.stopWorkspaceSearch()
+  panel.statusText = ""
+  panel.errorText = ""
   panel.isVisible = false
   panel.inline = false
   panel.focus = -1
@@ -455,21 +489,63 @@ proc hide*(panel: var SearchPanel; ed: ptr SynEdit) =
 
 # Helpers
 
-proc lineColAtPos(text: string; pos: int): tuple[line, col: int] =
-  var line = 0
-  var col = 0
-  for i in 0 ..< min(pos, text.len):
-    if text[i] == '\L':
-      inc line
-      col = 0
-    else:
-      inc col
-  return (line, col)
+proc snapRuneStart(s: string; pos: int): int =
+  result = clamp(pos, 0, s.len)
+  while result > 0 and result < s.len and (ord(s[result]) and 0xC0) == 0x80:
+    dec result
 
 proc truncateTextToWidth(text: string; font: Font; maxWidth: int): string =
-  result = text
-  while result.len > 0 and measureText(font, result).w > maxWidth:
-    result.setLen(result.len - 1)
+  result = fitTextToWidth(font, text, maxWidth)
+
+proc prevRuneBoundary(s: string; pos: int): int =
+  result = clamp(pos, 0, s.len)
+  if result > 0:
+    dec result
+    while result > 0 and (ord(s[result]) and 0xC0) == 0x80:
+      dec result
+
+proc nextRuneBoundary(s: string; pos: int): int =
+  result = clamp(pos, 0, s.len)
+  if result < s.len:
+    inc result
+    while result < s.len and (ord(s[result]) and 0xC0) == 0x80:
+      inc result
+
+proc insertAtCursor(text: var string; cursor: var int; insertStr: string) =
+  let cp = clamp(cursor, 0, text.len)
+  text = text[0 ..< cp] & insertStr & text[cp .. ^1]
+  cursor = cp + insertStr.len
+
+proc singleLineText(s: string): string =
+  for c in s:
+    if c notin {'\r', '\L'}:
+      result.add c
+
+proc scheduleSearch(panel: var SearchPanel; ed: ptr SynEdit) =
+  ## Run current-file search immediately; debounce directory walks on typing.
+  if panel.mode == smWorkspace:
+    panel.workspaceSearchPending = true
+    panel.workspaceSearchDueTick = getTicks() + 250
+  else:
+    panel.findAll(ed)
+
+proc buildLineOffsets(text: string): seq[int] =
+  result = @[0]
+  for i in 0 ..< text.len:
+    if text[i] == '\L':
+      result.add i + 1
+
+proc lineIndexForOffset(offsets: seq[int]; pos: int): int =
+  var lo = 0
+  var hi = offsets.len - 1
+  result = 0
+  while lo <= hi:
+    let mid = (lo + hi) div 2
+    if offsets[mid] <= pos:
+      result = mid
+      lo = mid + 1
+    else:
+      hi = mid - 1
 
 type
   SidebarSearchLayout* = object
@@ -584,16 +660,19 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
     of KeyC:
       if AltPressed in e.mods:
         panel.caseSensitive = not panel.caseSensitive
+        panel.altToggleTick = getTicks()
         panel.findAll(ed)
         return true
     of KeyR:
       if AltPressed in e.mods:
         panel.useRegex = not panel.useRegex
+        panel.altToggleTick = getTicks()
         panel.findAll(ed)
         return true
     of KeyW:
       if AltPressed in e.mods:
         panel.wholeWord = not panel.wholeWord
+        panel.altToggleTick = getTicks()
         panel.findAll(ed)
         return true
     of KeyUp:
@@ -609,14 +688,14 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
     of KeyV:
       let pasteMod = when defined(macosx): GuiPressed else: CtrlPressed
       if pasteMod in e.mods:
-        let text = getClipboardText()
-        if text.len > 0 and panel.focus >= 0:
+        let clipText = getClipboardText()
+        if clipText.len > 0 and panel.focus >= 0:
+          let text = singleLineText(clipText)
           if panel.focus == 0:
-            panel.findText.add(text)
-            panel.pushSearchHistory(panel.findText)
-            panel.findAll(ed)
+            insertAtCursor(panel.findText, panel.findCursor, text)
+            panel.scheduleSearch(ed)
           else:
-            panel.replaceText.add(text)
+            insertAtCursor(panel.replaceText, panel.replaceCursor, text)
           panel.cursorVisible = true
           panel.lastBlinkTick = getTicks()
           return true
@@ -645,23 +724,19 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
       if panel.focus >= 0:
         if panel.focus == 0:
           if panel.findText.len > 0:
-            let cp = panel.findCursor
-            if cp > 0 and cp <= panel.findText.len:
-              panel.findText = panel.findText[0..<cp-1] & panel.findText[cp..^1]
-              panel.findCursor = cp - 1
-            else:
-              panel.findText.setLen(panel.findText.len - 1)
-              panel.findCursor = panel.findText.len
-            panel.findAll(ed)
+            let cp = clamp(panel.findCursor, 0, panel.findText.len)
+            let prevCp = prevRuneBoundary(panel.findText, cp)
+            if cp > prevCp:
+              panel.findText = panel.findText[0..<prevCp] & panel.findText[cp..^1]
+              panel.findCursor = prevCp
+            panel.scheduleSearch(ed)
         else:
           if panel.replaceText.len > 0:
-            let cp = panel.replaceCursor
-            if cp > 0 and cp <= panel.replaceText.len:
-              panel.replaceText = panel.replaceText[0..<cp-1] & panel.replaceText[cp..^1]
-              panel.replaceCursor = cp - 1
-            else:
-              panel.replaceText.setLen(panel.replaceText.len - 1)
-              panel.replaceCursor = panel.replaceText.len
+            let cp = clamp(panel.replaceCursor, 0, panel.replaceText.len)
+            let prevCp = prevRuneBoundary(panel.replaceText, cp)
+            if cp > prevCp:
+              panel.replaceText = panel.replaceText[0..<prevCp] & panel.replaceText[cp..^1]
+              panel.replaceCursor = prevCp
         panel.cursorVisible = true
         panel.lastBlinkTick = getTicks()
         return true
@@ -669,9 +744,9 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
     of KeyLeft:
       if panel.focus >= 0:
         if panel.focus == 0:
-          panel.findCursor = max(0, panel.findCursor - 1)
+          panel.findCursor = prevRuneBoundary(panel.findText, panel.findCursor)
         else:
-          panel.replaceCursor = max(0, panel.replaceCursor - 1)
+          panel.replaceCursor = prevRuneBoundary(panel.replaceText, panel.replaceCursor)
         panel.cursorVisible = true
         panel.lastBlinkTick = getTicks()
         return true
@@ -679,9 +754,9 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
     of KeyRight:
       if panel.focus >= 0:
         if panel.focus == 0:
-          panel.findCursor = min(panel.findText.len, panel.findCursor + 1)
+          panel.findCursor = nextRuneBoundary(panel.findText, panel.findCursor)
         else:
-          panel.replaceCursor = min(panel.replaceText.len, panel.replaceCursor + 1)
+          panel.replaceCursor = nextRuneBoundary(panel.replaceText, panel.replaceCursor)
         panel.cursorVisible = true
         panel.lastBlinkTick = getTicks()
         return true
@@ -690,20 +765,23 @@ proc handleInput*(panel: var SearchPanel; ed: ptr SynEdit; e: Event): bool =
       return false
   of TextInputEvent:
     if panel.focus >= 0:
+      if AltPressed in e.mods or CtrlPressed in e.mods or GuiPressed in e.mods:
+        return true
+      if panel.altToggleTick >= 0:
+        let elapsed = getTicks() - panel.altToggleTick
+        panel.altToggleTick = -1
+        if elapsed >= 0 and elapsed < 200:
+          # Swallow the dead-key glyph (ç/®/∑) Cocoa emits for Option+C/R/W.
+          return true
       var s = ""
       for c in e.text:
         if c == '\0': break
         s.add(c)
       if panel.focus == 0:
-        let cp = panel.findCursor
-        panel.findText = panel.findText[0..<cp] & s & panel.findText[cp..^1]
-        panel.findCursor = cp + s.len
-        panel.pushSearchHistory(panel.findText)
-        panel.findAll(ed)
+        insertAtCursor(panel.findText, panel.findCursor, s)
+        panel.scheduleSearch(ed)
       else:
-        let cp = panel.replaceCursor
-        panel.replaceText = panel.replaceText[0..<cp] & s & panel.replaceText[cp..^1]
-        panel.replaceCursor = cp + s.len
+        insertAtCursor(panel.replaceText, panel.replaceCursor, s)
       panel.cursorVisible = true
       panel.lastBlinkTick = getTicks()
       return true
@@ -1110,8 +1188,11 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
     replaceAllBtn.render(panel.font, L.replaceAllBtn, panel.hoveredButton == 3, bg, bgHover, textC)
     lastBtnRight = L.replaceAllBtn.x + L.replaceAllBtn.w
 
-  # Match count / error
-  let countText = if panel.findText.len > 0 or panel.errorText.len > 0: panel.formatSearchCounter() else: ""
+  # Match count / status / error
+  let countText = if panel.errorText.len > 0: panel.errorText
+                  elif panel.statusText.len > 0: panel.statusText
+                  elif panel.findText.len > 0: panel.formatSearchCounter()
+                  else: ""
   if countText.len > 0:
     let maxCountW = bounds.x + bounds.w - PADDING - (lastBtnRight + 8)
     let displayCount = truncateTextToWidth(countText, panel.font, maxCountW)
@@ -1143,12 +1224,11 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
 
       var text = ""
       if ed != nil:
-        text = ed[].fullText()
-        if ed[].cacheId == panel.lastCacheId and panel.lastText.len > 0:
-          text = panel.lastText
-        else:
-          panel.lastCacheId = ed[].cacheId
-          panel.lastText = text
+        if ed[].cacheId != panel.lineOffsetsCacheId:
+          panel.lastText = ed[].fullText()
+          panel.lineOffsets = buildLineOffsets(panel.lastText)
+          panel.lineOffsetsCacheId = ed[].cacheId
+        text = panel.lastText
 
       for i, m in panel.matches:
         let rowBounds = rect(bounds.x, itemY, bounds.w, RESULT_ITEM_HEIGHT)
@@ -1160,9 +1240,8 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
           elif i == panel.hoveredResult:
             fillRect(rowBounds, bgHover)
 
-          let (lineNum, col) = lineColAtPos(text, m.a)
-          var lineStart = m.a - col
-          if lineStart < 0: lineStart = 0
+          let lineNum = if panel.lineOffsets.len > 0: lineIndexForOffset(panel.lineOffsets, m.a) else: 0
+          let lineStart = clamp(panel.lineOffsets[min(lineNum, panel.lineOffsets.high)], 0, text.len)
           var lineEnd = lineStart
           while lineEnd < text.len and text[lineEnd] != '\L': inc lineEnd
           let lineContent = text[lineStart ..< lineEnd]
@@ -1174,13 +1253,16 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
           let maxTextW = bounds.w - PADDING * 2 - numW - SCROLLBAR_WIDTH
           let matchColInLine = m.a - lineStart
           let matchLenInLine = m.b - m.a + 1
-          var displayText = lineContent
-          displayText = truncateTextToWidth(displayText, panel.font, maxTextW)
-          var hlStart = matchColInLine
+          let wStart = snapRuneStart(lineContent, max(0, matchColInLine - 60))
+          let prefix = if wStart > 0: "..." else: ""
+          let displayText = truncateTextToWidth(prefix & lineContent[wStart .. ^1], panel.font, maxTextW)
+          var hlStart = prefix.len + (matchColInLine - wStart)
           var hlLen = matchLenInLine
-          if hlStart + hlLen > displayText.len:
-            hlLen = displayText.len - hlStart
           if hlStart < 0: hlStart = 0
+          if hlStart + hlLen > displayText.len:
+            hlLen = max(0, displayText.len - hlStart)
+          if hlStart >= displayText.len:
+            hlLen = 0
           drawMatchText(panel.font, bounds.x + PADDING + numW, itemY + rowTextYOff,
                         displayText, hlStart, hlLen, textC, accent, color(0, 0, 0, 0))
         itemY += RESULT_ITEM_HEIGHT
@@ -1232,12 +1314,13 @@ proc render*(panel: var SearchPanel; ed: ptr SynEdit; bounds: Rect) =
               let maxPreviewW = bounds.w - PADDING * 2 - 20 - numW - SCROLLBAR_WIDTH
               var displayPreview = m.preview
               displayPreview = truncateTextToWidth(displayPreview, panel.font, maxPreviewW)
-              # Highlight match
-              let hlStart = m.col
+              # Highlight match at its offset within the windowed preview
+              var hlStart = m.previewCol
               var hlLen = m.matchLen
+              if hlStart < 0: hlStart = 0
               if hlStart + hlLen > displayPreview.len:
-                hlLen = displayPreview.len - hlStart
-              if hlStart < 0: hlLen = 0
+                hlLen = max(0, displayPreview.len - hlStart)
+              if hlStart >= displayPreview.len: hlLen = 0
               drawMatchText(panel.font, contentX + numW, itemY + rowTextYOff,
                             displayPreview, hlStart, hlLen, textC, accent, color(0, 0, 0, 0))
             itemY += RESULT_ITEM_HEIGHT
@@ -1320,11 +1403,12 @@ proc renderBottomResults*(panel: var SearchPanel; font: Font; bounds: Rect;
       let maxPreviewW = bounds.w - PADDING * 2 - 20 - metaW - SCROLLBAR_WIDTH
       var displayPreview = m.preview
       displayPreview = truncateTextToWidth(displayPreview, font, maxPreviewW)
-      var hlStart = m.col
+      var hlStart = m.previewCol
       var hlLen = m.matchLen
+      if hlStart < 0: hlStart = 0
       if hlStart + hlLen > displayPreview.len:
-        hlLen = displayPreview.len - hlStart
-      if hlStart < 0: hlLen = 0
+        hlLen = max(0, displayPreview.len - hlStart)
+      if hlStart >= displayPreview.len: hlLen = 0
       drawMatchText(font, contentX + metaW, itemY + 4,
                     displayPreview, hlStart, hlLen, textC,
                     currentTheme.getColor(tcAccent), color(0, 0, 0, 0))

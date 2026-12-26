@@ -431,11 +431,16 @@ template buildEditorRoot*(app, layout): Node =
           app.showOutlinePanel = false
           if app.showSearchPanel:
             app.sidebarVisible = true
+            if app.fileExplorer.rootPath.len > 0:
+              app.searchPanel.workspaceRoot = app.fileExplorer.rootPath
             let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
             app.searchPanel.show(ed)
+            app.focus = afSearch
           else:
             let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len: addr app.buffers[app.currentBuffer].ed else: nil
             app.searchPanel.hide(ed)
+            if app.focus == afSearch:
+              app.focus = afEditor
           if app.tooltip.visible: app.tooltip.hideTooltip()
         of 2:
           if app.sidebarVisible and app.showGitPanel:

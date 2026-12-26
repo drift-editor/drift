@@ -1,4 +1,4 @@
-import std/[os, strutils, tables, unittest, nre]
+import std/[os, strutils, tables, unittest, unicode, nre]
 import uirelays/screen
 import ../src/utils/dir_search
 import ../src/ui/search_panel
@@ -136,3 +136,37 @@ suite "dir search":
         check m.matchLen == 6
     check unsavedMatch
     check panel.workspaceSummary.contains("lines in")
+
+  test "far-right match preview window includes the match and valid UTF-8":
+    let root = getTempDir() / "drift_dir_search_preview_win"
+    if dirExists(root): removeDir(root)
+    createDir(root)
+    defer:
+      if dirExists(root): removeDir(root)
+    writeFile(root / "long.txt", "é".repeat(100) & "needle" & " tail\n")
+    var s = startDirSearch(root, "needle", {ignoreCase}, @[],
+                           initTable[string, string]())
+    let hits = runAll(s)
+    check hits.len == 1
+    let m = hits[0]
+    check m.col == 200  # byte column in original line (100 two-byte runes)
+    check m.preview.startsWith("...")
+    check m.previewCol >= 3
+    check m.previewCol + 6 <= m.preview.len
+    check m.preview[m.previewCol ..< m.previewCol + 6] == "needle"
+    check validateUtf8(m.preview) == -1
+
+  test "regex workspace search skips non-UTF8 files without aborting":
+    let root = getTempDir() / "drift_dir_search_nonutf8"
+    if dirExists(root): removeDir(root)
+    createDir(root)
+    defer:
+      if dirExists(root): removeDir(root)
+    writeFile(root / "good.txt", "needle here\n")
+    writeFile(root / "bad.bin", "\xff\xfe\xfa" & "needle\n")
+    var s = startDirSearch(root, "needl.", {useRegex}, @[],
+                           initTable[string, string]())
+    let hits = runAll(s)
+    check hits.len == 1
+    check hits[0].path.endsWith("good.txt")
+    check not s.limitHit

@@ -399,11 +399,14 @@ proc showWorkspaceSearch*(app: App) =
   app.showOutlinePanel = false
   app.sidebarVisible = true
   app.searchPanel.mode = smWorkspace
+  if app.fileExplorer.rootPath.len > 0:
+    app.searchPanel.workspaceRoot = app.fileExplorer.rootPath
   let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
     addr app.buffers[app.currentBuffer].ed
   else:
     nil
   app.searchPanel.show(ed)
+  app.focus = afSearch
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
   var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, showOutlinePanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
@@ -554,6 +557,18 @@ proc resolveOpenPath*(app: App; arg: string): tuple[path: string, truncated: boo
       let d = b.path.parentDir
       if d.len > 0 and d notin prefer: prefer.add d
   result.path = findFileSmart(prefer, base, arg, result.truncated)
+
+proc wireSearchCallbacks(app: App) =
+  app.searchPanel.onWorkspaceResultClick = proc(path: string; line, col: int) =
+    if fileExists(path):
+      discard app.openBuffer(path)
+      if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+        app.gotoLineBytesNav(app.currentBuffer, line + 1, col)
+  app.searchPanel.onCollectUnsaved = proc(): seq[tuple[path: string, text: string]] =
+    result = @[]
+    for b in app.buffers:
+      if b.path.len > 0 and not b.isImage and b.diffPath.len == 0 and b.ed.changed:
+        result.add((b.path, b.ed.fullText()))
 
 proc init*(app: App) =
   let layout = createWindow(app.config.windowWidth, app.config.windowHeight)
@@ -716,16 +731,7 @@ proc init*(app: App) =
   app.themeSelector = newThemeSelector()
   app.commands = newCommandRegistry()
   app.searchPanel = newSearchPanel(app.uiFont, app.uiFm, app.config)
-  app.searchPanel.onWorkspaceResultClick = proc(path: string; line, col: int) =
-    if fileExists(path):
-      discard app.openBuffer(path)
-      if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-        app.gotoLineNav(app.currentBuffer, line, col)
-  app.searchPanel.onCollectUnsaved = proc(): seq[tuple[path: string, text: string]] =
-    result = @[]
-    for b in app.buffers:
-      if b.path.len > 0 and not b.isImage and b.diffPath.len == 0 and b.ed.changed:
-        result.add((b.path, b.ed.fullText()))
+  app.wireSearchCallbacks()
   app.notificationManager = newNotificationManager(rect(0, 0, app.width, app.height), app.uiFont)
   app.dialogManager = newDialogManager()
   app.contextMenu = newContextMenu(app.uiFont)
@@ -843,6 +849,14 @@ proc configureStartupView*(app: App; showAi: bool;
       app.showGitPanel = false
       app.showDebugPanel = false
       app.showOutlinePanel = false
+      if app.fileExplorer.rootPath.len > 0:
+        app.searchPanel.workspaceRoot = app.fileExplorer.rootPath
+      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+        addr app.buffers[app.currentBuffer].ed
+      else:
+        nil
+      app.searchPanel.show(ed)
+      app.focus = afSearch
     of "git":
       app.sidebarVisible = true
       app.showSearchPanel = false
@@ -1019,6 +1033,15 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
   var screenshotTaken = false
   while running:
     poll()
+    if app.searchPanel.isVisible and not app.searchPanel.inline and
+       (not app.sidebarVisible or not app.showSearchPanel):
+      let ed = if app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
+        addr app.buffers[app.currentBuffer].ed
+      else:
+        nil
+      app.searchPanel.hide(ed)
+      if app.focus == afSearch:
+        app.focus = afEditor
     let now = getMonoTime()
     let delta = (now - lastFrameTime).inMilliSeconds.int
     lastFrameTime = now
@@ -1028,7 +1051,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     var editorLayout = app.editorLayoutFor(layout.editor)
 
     var e = default Event
-    var waitMs = if app.showSearchPanel and app.searchPanel.workspaceSearchInProgress: 16 else: 500
+    var waitMs = if app.showSearchPanel and (app.searchPanel.workspaceSearchInProgress or
+        app.searchPanel.workspaceSearchPending): 16 else: 500
     if app.gitPanelDirty and app.showGitPanel and app.sidebarVisible:
       let remaining = app.gitPanelRefreshDueTick - getTicks()
       waitMs = min(waitMs, max(1, remaining))

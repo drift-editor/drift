@@ -54,11 +54,13 @@ proc isExcludedExt(path: string; excludedExts: openArray[string]): bool =
       return true
   return false
 
-proc shouldSkipPath(path: string; excludedDirs, excludedExts: openArray[string]): bool =
+proc shouldSkipPath(path: string; excludedDirs, excludedExts: openArray[string];
+                    root = ""): bool =
   if path.len == 0: return false
-  let name = extractFilename(path)
-  if isExcludedDir(name, excludedDirs):
-    return true
+  let rel = if root.len > 0: relativePath(path, root) else: path
+  for part in rel.split({DirSep, AltSep}):
+    if part.len > 0 and isExcludedDir(part, excludedDirs):
+      return true
   if fileExists(path) and isExcludedExt(path, excludedExts):
     return true
   return false
@@ -134,14 +136,22 @@ proc fallbackSearchText*(pattern, workspaceRoot: string;
                          excludedDirs: openArray[string] = DefaultExcludedDirs;
                          excludedExts: openArray[string] = DefaultExcludedExts): string =
   ## Pure-Nim recursive text search fallback. Returns output in
-  ## ``path:line:preview`` format.
+  ## ``path:line:preview`` format (1-based line numbers, matching rg/grep).
   result = ""
   if pattern.len == 0: return
-  let pat = if caseSensitive: pattern else: pattern.toLowerAscii()
+  var rePat: Regex
+  if useRegex:
+    let flags = if caseSensitive: {reStudy} else: {reStudy, reIgnoreCase}
+    try:
+      rePat = re(pattern, flags)
+    except RegexError:
+      return "Error: invalid regex"
+  let query = if caseSensitive: pattern else: pattern.toLowerAscii()
   var matches = 0
   const MaxMatches = 500
   for path in walkDirRec(workspaceRoot):
-    if shouldSkipPath(path, excludedDirs, excludedExts):
+    if matches >= MaxMatches: break
+    if shouldSkipPath(path, excludedDirs, excludedExts, workspaceRoot):
       continue
     if not fileExists(path):
       continue
@@ -150,53 +160,35 @@ proc fallbackSearchText*(pattern, workspaceRoot: string;
       content = readFile(path)
     except CatchableError:
       continue
-    let target = if caseSensitive: content else: content.toLowerAscii()
     let relPath = relativePath(path, workspaceRoot)
-    var lineStart = 0
+    var pos = 0
     var lineNum = 1
-    var i = 0
-    while i <= target.len - pat.len:
+    while pos <= content.len and matches < MaxMatches:
+      var lineEnd = pos
+      while lineEnd < content.len and content[lineEnd] notin {'\L', '\r'}:
+        inc lineEnd
+      let lineSlice = content[pos ..< lineEnd]
       var found = false
       if useRegex:
-        # Regex fallback is expensive; only support it when we have no choice.
-        try:
-          let rePat = re(pat)
-          let bounds = target.findBounds(rePat, i)
-          if bounds.first >= 0:
-            i = bounds.first
-            found = true
-        except RegexError:
-          return "Error: invalid regex"
+        let bounds = findBounds(lineSlice, rePat, 0)
+        found = bounds.first >= 0
       else:
-        if target[i ..< i + pat.len] == pat:
-          found = true
+        let target = if caseSensitive: lineSlice else: lineSlice.toLowerAscii()
+        found = target.find(query) >= 0
       if found:
-        # Find line boundaries around the match.
-        var start = i
-        while start > lineStart and target[start - 1] notin {'\L', '\r'}:
-          dec start
-        var lineEnd = i + pat.len
-        while lineEnd < target.len and target[lineEnd] notin {'\L', '\r'}:
-          inc lineEnd
-        let preview = content[start ..< min(lineEnd, content.len)]
         if result.len > 0: result.add("\n")
-        result.add(relPath & ":" & $lineNum & ":" & preview)
+        result.add(relPath & ":" & $lineNum & ":" & lineSlice)
         inc matches
-        if matches >= MaxMatches:
-          return
-        i = lineEnd
-        lineStart = lineEnd
-        while i < target.len and target[i] in {'\L', '\r'}:
-          if i + 1 < target.len and target[i] == '\r' and target[i + 1] == '\l':
-            inc i
-          inc i
-          inc lineNum
-          lineStart = i
-      else:
-        if i < target.len and target[i] == '\L':
-          lineStart = i + 1
-          inc lineNum
-        inc i
+      if lineEnd >= content.len:
+        break
+      pos = lineEnd
+      if content[pos] == '\r':
+        inc pos
+        if pos < content.len and content[pos] == '\n':
+          inc pos
+      elif content[pos] == '\n':
+        inc pos
+      inc lineNum
 
 proc matchGlobPattern*(path, pattern: string): bool =
   ## Simple glob matcher supporting '*' and '?'.
@@ -233,7 +225,7 @@ proc fallbackFindFiles*(pattern, workspaceRoot: string;
   result = ""
   if pattern.len == 0: return
   for path in walkDirRec(workspaceRoot):
-    if shouldSkipPath(path, excludedDirs, excludedExts):
+    if shouldSkipPath(path, excludedDirs, excludedExts, workspaceRoot):
       continue
     if not fileExists(path):
       continue

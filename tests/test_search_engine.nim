@@ -18,15 +18,35 @@ if tool != stFallback:
   let findCmd = buildFindFilesCmd("*.nim", "/tmp")
   assertEq(findCmd.len > 0, true, "find files command should not be empty")
 
-# --- Fallback text search ---
-let root = "/tmp/se_test"
+# --- Fallback text search (self-contained fixture) ---
+let root = getTempDir() / "drift_se_test"
+if dirExists(root): removeDir(root)
+createDir(root / "src")
+createDir(root / ".git")
+writeFile(root / "src" / "hello.nim", "hello world\nsecond line\nHELLO again\n")
+writeFile(root / "src" / "world.nim", "nothing here\n")
+writeFile(root / ".git" / "ignored.nim", "hello in git\n")
+
 let textResult = fallbackSearchText("hello", root, true, false)
 assertEq(textResult.contains("src/hello.nim"), true, "fallback should find hello.nim")
 assertEq(textResult.contains("src/world.nim"), false, "fallback should not find world.nim")
+assertEq(textResult.contains(".git"), false, "fallback excludes .git directory")
 
 # --- Fallback is case-insensitive when requested ---
 let textResultCi = fallbackSearchText("HELLO", root, false, false)
 assertEq(textResultCi.contains("src/hello.nim"), true, "fallback case-insensitive search should work")
+
+# --- Fallback regex search preserves pattern case and escapes ---
+let reCs = fallbackSearchText("HELLO", root, true, true)
+assertEq(reCs.contains(":3:HELLO again"), true, "regex case-sensitive matches line 3")
+assertEq(reCs.contains("src/hello.nim:1:"), false, "regex case-sensitive skips line 1")
+let reCi = fallbackSearchText("hello", root, false, true)
+assertEq(reCi.contains(":1:hello world"), true, "regex case-insensitive matches line 1")
+assertEq(reCi.contains(":3:HELLO again"), true, "regex case-insensitive matches line 3")
+let reClass = fallbackSearchText("[A-Z]+", root, true, true)
+assertEq(reClass.contains("src/hello.nim"), true, "regex character class not corrupted by lowercasing")
+let reBad = fallbackSearchText("[", root, true, true)
+assertEq(reBad, "Error: invalid regex", "invalid fallback regex returns error string")
 
 # --- Fallback file search ---
 let fileResult = fallbackFindFiles("*.nim", root)
@@ -41,4 +61,5 @@ assertEq(matchGlobPattern("a.nim", "?.*"), true, "glob ?.* match")
 assertEq(matchGlobPattern("x.nim", "?.*"), true, "glob ?.* match x")
 assertEq(matchGlobPattern(".nim", "?.*"), false, "glob ?.* requires char before dot")
 
+removeDir(root)
 echo "All search engine tests passed!"

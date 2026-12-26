@@ -84,11 +84,13 @@ template initCommands*(app: untyped): untyped =
     app.commands.register("search.findInWorkspace") do ():
       app.showWorkspaceSearch()
     app.commands.register("search.findNext") do ():
-      if app.searchPanel.isVisible and app.searchPanel.inline and
+      if app.searchPanel.isVisible and
+         (app.searchPanel.inline or (app.showSearchPanel and app.sidebarVisible)) and
          app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.searchPanel.findNext(addr app.buffers[app.currentBuffer].ed)
     app.commands.register("search.findPrevious") do ():
-      if app.searchPanel.isVisible and app.searchPanel.inline and
+      if app.searchPanel.isVisible and
+         (app.searchPanel.inline or (app.showSearchPanel and app.sidebarVisible)) and
          app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
         app.searchPanel.findPrevious(addr app.buffers[app.currentBuffer].ed)
 

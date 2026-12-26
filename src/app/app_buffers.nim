@@ -371,6 +371,8 @@ proc openFolderDialog*(app: App): bool =
       app.fileExplorer.setRootPath(path)
       app.gitPanel.currentPath = path
       app.refreshGitPanelNow()
+      app.searchPanel.workspaceRoot = path
+      app.fileWatcher.addDir(path)
       app.recentFiles = addToRecentFiles(app.recentFiles, path, isFolder = true)
       saveRecentFiles(app.recentFiles)
       app.welcomeScreen.updateRecentFilesWithPins(recentItems(app.recentFiles), app.config.pinnedRecentFiles)

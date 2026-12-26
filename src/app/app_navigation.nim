@@ -36,6 +36,13 @@ proc gotoLineNav(app: App; idx: int; line, col: int) =
   app.buffers[idx].ed.gotoLine(line, col)
   app.navRecord(force = true)
 
+proc gotoLineBytesNav(app: App; idx: int; line, byteCol: int) =
+  ## 1-based `line` and 0-based byte `byteCol` jump plus arrival record.
+  if idx < 0 or idx >= app.buffers.len:
+    return
+  app.buffers[idx].ed.gotoLineBytes(line, byteCol)
+  app.navRecord(force = true)
+
 proc navRestore(app: App; loc: NavLocation) =
   app.navRestoring = true
   defer: app.navRestoring = false
