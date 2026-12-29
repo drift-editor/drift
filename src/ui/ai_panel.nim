@@ -103,20 +103,20 @@ type
     thinking*: string   ## Reasoning/thinking content, shown separately (muted)
     segments*: seq[MdSegment]  ## Cached parsed markdown segments for assistant messages.
 
-  MdChunk = object
-    kind: MdSegmentKind
-    text: string
-    url: string
+  MdChunk* = object
+    kind*: MdSegmentKind
+    text*: string
+    url*: string
 
-  MdLine = object
-    chunks: seq[MdChunk]
-    level: int
-    prefix: string
-    indent: int
-    codeBg: bool
-    leftBar: bool
-    isRule: bool
-    lineHeight: int
+  MdLine* = object
+    chunks*: seq[MdChunk]
+    level*: int
+    prefix*: string
+    indent*: int
+    codeBg*: bool
+    leftBar*: bool
+    isRule*: bool
+    lineHeight*: int
 
   BubbleLayout = object
     x, y, w, h: int
@@ -916,89 +916,177 @@ proc copyMessageAt*(panel: AIPanel, index: int): bool =
   return false
 
 
-proc wrapTextToWidth(text: string, font: Font, maxW: int): seq[string] =
+proc hardBreakToken(word: string, font: Font, maxW: int): seq[tuple[text: string, width: int]] =
+  ## Split an overlong token at UTF-8 rune boundaries so each piece fits maxW
+  ## whenever a single rune fits. Never slices mid-rune (invalid UTF-8 measures
+  ## as width 0 in Core Text).
+  result = @[]
+  if word.len == 0:
+    return
+  let limitW = max(1, maxW)
+  var pos = 0
+  var current = ""
+  var currentW = 0
+  while pos < word.len:
+    let nb = nextRuneBoundary(word, pos)
+    let piece = word[pos ..< nb]
+    let pieceW = max(0, font.measureText(piece).w)
+    if current.len > 0 and currentW + pieceW > limitW:
+      result.add((current, currentW))
+      current = ""
+      currentW = 0
+    current.add(piece)
+    currentW += pieceW
+    pos = nb
+  if current.len > 0:
+    result.add((current, currentW))
+
+proc wrapCodeLine(rawLine: string, font: Font, limitW: int): seq[string] =
+  ## Wrap a code line without collapsing leading or repeated spaces.
+  let expanded = rawLine.replace("\t", "    ")
+  var current = ""
+  var currentW = 0
+  var pos = 0
+  while pos < expanded.len:
+    let nb = nextRuneBoundary(expanded, pos)
+    let piece = expanded[pos ..< nb]
+    let pieceW = max(0, font.measureText(piece).w)
+    if current.len > 0 and currentW + pieceW > limitW:
+      result.add(current)
+      current = ""
+      currentW = 0
+    current.add(piece)
+    currentW += pieceW
+    pos = nb
+  result.add(current)
+
+proc wrapTextToWidth*(text: string, font: Font, maxW: int, preserveSpaces: bool = false): seq[string] =
+  ## Word-wrap prose at spaces and hard-break long URLs/CJK runs at rune
+  ## boundaries. With `preserveSpaces`, wraps by rune width without dropping
+  ## leading or repeated spaces (for code).
   if maxW <= 0:
-    # Can't wrap at all — return full text so nothing is lost; the caller
-    # should clip at the rendering stage to prevent visual overflow.
     return @[text]
   if text.len == 0:
-    # Preserve a single empty line so code-blocks with blank lines keep
-    # the correct vertical spacing in the bubble layout.
     return @[""]
-  var lines: seq[string]
+  let limitW = max(1, maxW)
+  let spaceW = max(0, font.measureText(" ").w)
   for rawLine in text.split('\n'):
+    if preserveSpaces:
+      for line in wrapCodeLine(rawLine, font, limitW):
+        result.add(line)
+      continue
     var currentLine = ""
-    for word in rawLine.split(' '):
-      # If a single word is wider than maxW, hard-break it by character so long
-      # URLs/identifiers don't overflow the bubble.
-      var w = word
-      while font.measureText(w).w > maxW and w.len > 1:
-        # Find the longest prefix of w that fits.
-        var cut = w.len
-        while cut > 1 and font.measureText(w[0..<cut]).w > maxW:
-          dec cut
-        if cut < 1: cut = 1
-        let chunk = w[0..<cut]
+    var currentLineW = 0
+    var hasPendingSpace = false
+    var i = 0
+    while i < rawLine.len:
+      if rawLine[i] in {' ', '\t'}:
         if currentLine.len > 0:
-          lines.add(currentLine)
-          currentLine = ""
-        lines.add(chunk)
-        w = w[cut..^1]
-      let test = if currentLine.len > 0: currentLine & " " & w else: w
-      if font.measureText(test).w > maxW and currentLine.len > 0:
-        lines.add(currentLine)
-        currentLine = w
+          hasPendingSpace = true
+        while i < rawLine.len and rawLine[i] in {' ', '\t'}:
+          inc i
       else:
-        currentLine = test
-    if currentLine.len > 0:
-      lines.add(currentLine)
-    elif rawLine.len == 0:
-      lines.add("")
-  result = lines
+        let wordStart = i
+        while i < rawLine.len and rawLine[i] notin {' ', '\t'}:
+          inc i
+        let word = rawLine[wordStart ..< i]
+        let wordW = max(0, font.measureText(word).w)
+        if wordW <= limitW:
+          let spaceNeeded = if currentLine.len > 0 and hasPendingSpace: spaceW else: 0
+          if currentLine.len > 0 and currentLineW + spaceNeeded + wordW > limitW:
+            result.add(currentLine)
+            currentLine = ""
+            currentLineW = 0
+          if currentLine.len > 0 and spaceNeeded > 0:
+            currentLine.add(' ')
+            currentLineW += spaceNeeded
+          currentLine.add(word)
+          currentLineW += wordW
+        else:
+          if currentLine.len > 0:
+            result.add(currentLine)
+            currentLine = ""
+            currentLineW = 0
+          let chunks = hardBreakToken(word, font, limitW)
+          for idx, chunk in chunks:
+            if idx < chunks.high:
+              result.add(chunk.text)
+            else:
+              currentLine = chunk.text
+              currentLineW = chunk.width
+        hasPendingSpace = false
+    result.add(currentLine)
 
-proc wrapMdSegments(segments: seq[MdSegment], font, codeFont: Font, maxW: int): seq[MdLine] =
-  ## Flatten markdown segments into visual lines that fit inside maxW.
-  ## Block-level elements (headings, code blocks, lists, quotes) get their own
-  ## styled line(s); inline elements are accumulated and wrapped together.
-  ## Code blocks and inline code are measured with `codeFont` (when non-zero).
+proc wrapMdSegments*(segments: seq[MdSegment], font, codeFont: Font, maxW: int): seq[MdLine] =
+  ## Flatten markdown segments into visual lines whose text and prefix offsets
+  ## fit inside `maxW` of inner bubble width.
   if maxW <= 0:
     return @[]
 
   let cFont = if codeFont.int != 0: codeFont else: font
   let fm = font.getFontMetrics()
   let codeLineH = max(fm.lineHeight, cFont.getFontMetrics().lineHeight)
+  let limitW = max(1, maxW)
 
   var lines: seq[MdLine]
   var currentLine = MdLine(lineHeight: fm.lineHeight)
   var currentLineW = 0
+  var pendingSpace = ""
 
   proc flushLine() =
     if currentLine.chunks.len > 0 or currentLine.isRule:
       lines.add(currentLine)
     currentLine = MdLine(lineHeight: fm.lineHeight)
     currentLineW = 0
+    pendingSpace = ""
+
+  proc appendStyledRun(kind: MdSegmentKind; text: string; width: int; url: string) =
+    if text.len == 0:
+      return
+    if currentLine.chunks.len > 0 and
+       currentLine.chunks[^1].kind == kind and currentLine.chunks[^1].url == url:
+      currentLine.chunks[^1].text.add(text)
+    else:
+      currentLine.chunks.add(MdChunk(kind: kind, text: text, url: url))
+    currentLineW += width
 
   proc appendInlineChunk(kind: MdSegmentKind; text, url: string) =
     let cf = if kind == mskCode: cFont else: font
-    var remaining = text
-    while remaining.len > 0:
-      let segW = cf.measureText(remaining).w
-      if currentLineW + segW <= maxW:
-        currentLine.chunks.add(MdChunk(kind: kind, text: remaining, url: url))
-        currentLineW += segW
-        remaining = ""
-      elif currentLineW > 0:
-        flushLine()
+    var i = 0
+    while i < text.len:
+      if text[i] in {' ', '\t'}:
+        let spaceStart = i
+        while i < text.len and text[i] in {' ', '\t'}:
+          inc i
+        if currentLine.chunks.len > 0:
+          pendingSpace = text[spaceStart ..< i]
       else:
-        # First chunk on the line and too wide; hard-break it by character.
-        var cut = remaining.len
-        while cut > 1 and cf.measureText(remaining[0..<cut]).w > maxW:
-          dec cut
-        if cut < 1: cut = 1
-        currentLine.chunks.add(MdChunk(kind: kind, text: remaining[0..<cut], url: url))
-        currentLineW = cf.measureText(remaining[0..<cut]).w
-        flushLine()
-        remaining = remaining[cut..^1]
+        let wordStart = i
+        while i < text.len and text[i] notin {' ', '\t'}:
+          inc i
+        let word = text[wordStart ..< i]
+        let wordW = max(0, cf.measureText(word).w)
+        if wordW <= limitW:
+          var includeSpace = currentLine.chunks.len > 0 and pendingSpace.len > 0
+          # Spaces render in the UI font as plain chunks so they never merge
+          # into inline code or link pills.
+          var spaceW = if includeSpace: max(0, font.measureText(pendingSpace).w) else: 0
+          if currentLine.chunks.len > 0 and currentLineW + spaceW + wordW > limitW:
+            flushLine()
+            includeSpace = false
+            spaceW = 0
+          if includeSpace:
+            appendStyledRun(mskText, pendingSpace, spaceW, "")
+          appendStyledRun(kind, word, wordW, url)
+          pendingSpace = ""
+        else:
+          flushLine()
+          let pieces = hardBreakToken(word, cf, limitW)
+          for idx, piece in pieces:
+            appendStyledRun(kind, piece.text, piece.width, url)
+            if idx < pieces.high:
+              flushLine()
+          pendingSpace = ""
 
   for s in segments:
     case s.kind
@@ -1015,21 +1103,24 @@ proc wrapMdSegments(segments: seq[MdSegment], font, codeFont: Font, maxW: int): 
         lines.add(l)
     of mskCodeBlock:
       flushLine()
-      for line in wrapTextToWidth(s.text, cFont, maxW):
+      for line in wrapTextToWidth(s.text, cFont, maxW, preserveSpaces = true):
         var l = MdLine(codeBg: true, lineHeight: codeLineH)
         l.chunks.add(MdChunk(kind: mskCodeBlock, text: line))
         lines.add(l)
     of mskBlockquote:
       flushLine()
-      let indent = max(0, s.level) * 12
-      for line in wrapTextToWidth(s.text, font, max(8, maxW - indent)):
+      # Text starts at indent + 8 (left bar + gap); wrap inside what remains.
+      let indent = min(max(0, s.level) * 12, max(0, maxW - 16))
+      let availW = max(1, maxW - indent - 8)
+      for line in wrapTextToWidth(s.text, font, availW):
         var l = MdLine(leftBar: true, indent: indent, lineHeight: fm.lineHeight)
         l.chunks.add(MdChunk(kind: mskBlockquote, text: line))
         lines.add(l)
     of mskListItem:
       flushLine()
-      let indent = max(0, s.level) * 12
-      for line in wrapTextToWidth(s.text, font, max(8, maxW - indent)):
+      let indent = min(max(0, s.level) * 12, max(0, maxW - 8))
+      let availW = max(1, maxW - indent)
+      for line in wrapTextToWidth(s.text, font, availW):
         var l = MdLine(indent: indent, lineHeight: fm.lineHeight)
         l.chunks.add(MdChunk(kind: mskListItem, text: line))
         lines.add(l)
@@ -1645,7 +1736,7 @@ proc effectiveCodeFont(panel: AIPanel, fallback: Font): Font =
   if panel.codeFont.int != 0: panel.codeFont else: fallback
 
 proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleLayout] =
-  let maxW = bounds.w - MessagePadding * 4
+  let maxW = max(1, bounds.w - MessagePadding * 4)
   let cFont = panel.effectiveCodeFont(font)
   let fm = font.getFontMetrics()
   let textC = currentTheme.getColor(tcText)
@@ -1670,7 +1761,7 @@ proc computeBubbleLayouts(panel: AIPanel, font: Font, bounds: Rect): seq[BubbleL
     if not isUser and msg.thinking.len > 0:
       hasThinking = true
       totalH += fm.lineHeight  # header row drawn in render
-      for tl in wrapTextToWidth(msg.thinking, font, max(40, maxW - ThinkingTextIndent)):
+      for tl in wrapTextToWidth(msg.thinking, font, max(1, maxW - ThinkingTextIndent)):
         thinkingLines.add(tl)
         totalH += fm.lineHeight
       # A blank separator line between thinking and the response.
@@ -1763,6 +1854,13 @@ proc truncateToWidth(text: string; font: Font; maxW: int): string =
     if font.measureText(candidate).w <= maxW:
       return candidate
   ""
+
+proc intersectRects(a, b: Rect): Rect =
+  let x0 = max(a.x, b.x)
+  let y0 = max(a.y, b.y)
+  let x1 = min(a.x + a.w, b.x + b.w)
+  let y1 = min(a.y + a.h, b.y + b.h)
+  rect(x0, y0, max(0, x1 - x0), max(0, y1 - y0))
 
 proc chunkColor(kind: MdSegmentKind; isUser: bool; bubbleTextColor, textMuted, accentC: Color): Color =
   ## Choose a render color for a markdown chunk. User bubbles keep a single
@@ -1906,6 +2004,13 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
       if bubble.accentBar:
         fillRect(rect(bubble.x + bubble.w - 4, drawY + 4, 3, bubble.h - 8), accentC)
 
+      # Keep glyph overhangs and inline backgrounds inside this bubble and the
+      # visible message viewport; restore the message clip before the next bubble.
+      let bubbleClip = intersectRects(
+        rect(bubble.x + 1, drawY + 1, max(0, bubble.w - 2), max(0, bubble.h - 2)),
+        messagesBounds)
+      setClipRect(bubbleClip)
+
       let isUser = panel.messages[bubble.messageIndex].role == "user"
       var lineY = drawY + MessagePadding
       # Thinking section: codicon + label header, then muted body lines.
@@ -1942,6 +2047,7 @@ proc render*(panel: AIPanel, font: Font, bounds: Rect) =
           discard cf.drawText(chunkX, lineY, chunk.text, c, color(0, 0, 0, 0))
           chunkX += cw
         lineY += lineH
+      setClipRect(messagesBounds)
 
   # Streaming indicator: animated braille spinner that cycles over time.
   if panel.isStreaming:
