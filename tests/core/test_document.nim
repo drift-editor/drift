@@ -8,14 +8,14 @@ proc runDocumentTests() =
   # Test 1: Create empty document
   var doc = newDocument()
   assert doc.lineCount == 1, "Empty document should have 1 line"
-  assert doc.lines[0] == "", "Empty document line should be empty"
+  assert doc.getLine(0).value == "", "Empty document line should be empty"
   echo "  ✓ Test 1: Create empty document"
   
   # Test 2: Create document with content
   doc = newDocument("Hello\nWorld")
   assert doc.lineCount == 2, "Document should have 2 lines"
-  assert doc.lines[0] == "Hello", "First line should be 'Hello'"
-  assert doc.lines[1] == "World", "Second line should be 'World'"
+  assert doc.getLine(0).value == "Hello", "First line should be 'Hello'"
+  assert doc.getLine(1).value == "World", "Second line should be 'World'"
   echo "  ✓ Test 2: Create document with content"
   
   # Test 3: Insert text
@@ -23,7 +23,7 @@ proc runDocumentTests() =
   let result = doc.insertText(CursorPos(line: 0, col: 6), "Beautiful ")
   assert result.isOk, "Insert should succeed"
   assert result.value == CursorPos(line: 0, col: 16), "Cursor should be at position 16"
-  assert doc.lines[0] == "Hello Beautiful World", "Line should contain inserted text"
+  assert doc.getLine(0).value == "Hello Beautiful World", "Line should contain inserted text"
   echo "  ✓ Test 3: Insert text"
   
   # Test 4: Delete range
@@ -34,7 +34,7 @@ proc runDocumentTests() =
   )
   assert deleteResult.isOk, "Delete should succeed"
   assert deleteResult.value == " Beautiful", "Deleted text should be returned"
-  assert doc.lines[0] == "Hello World", "Line should have deleted text removed"
+  assert doc.getLine(0).value == "Hello World", "Line should have deleted text removed"
   echo "  ✓ Test 4: Delete range"
   
   # Test 5: Multi-line insert
@@ -42,9 +42,9 @@ proc runDocumentTests() =
   let multiResult = doc.insertText(CursorPos(line: 0, col: 6), "\nLine 2\nLine 3")
   assert multiResult.isOk, "Multi-line insert should succeed"
   assert doc.lineCount == 3, "Document should have 3 lines"
-  assert doc.lines[0] == "Line 1", "First line unchanged"
-  assert doc.lines[1] == "Line 2", "Second line added"
-  assert doc.lines[2] == "Line 3", "Third line added"
+  assert doc.getLine(0).value == "Line 1", "First line unchanged"
+  assert doc.getLine(1).value == "Line 2", "Second line added"
+  assert doc.getLine(2).value == "Line 3", "Third line added"
   echo "  ✓ Test 5: Multi-line insert"
   
   # Test 6: Document statistics
@@ -74,7 +74,7 @@ proc runDocumentTests() =
     "Nim"
   )
   assert replaceResult.isOk, "Replace should succeed"
-  assert doc.lines[0] == "Hello Nim", "Text should be replaced"
+  assert doc.getLine(0).value == "Hello Nim", "Text should be replaced"
   echo "  ✓ Test 9: Replace range"
   
   echo ""

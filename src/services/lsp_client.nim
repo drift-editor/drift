@@ -36,6 +36,8 @@ type
     language: string
     process: AsyncProcessRef
     documentVersions: Table[string, int]
+    documentTexts: Table[string, string]
+    textSyncKind: int
     lastHoverRequestId: int
     sendBusy: bool
     sendWakers: seq[Future[void]]
@@ -55,6 +57,24 @@ type
     uri*: string
     range*: LSPRange
     depth*: int
+
+proc parseTextDocumentSyncKind*(capabilities: JsonNode): int =
+  ## Returns LSP TextDocumentSyncKind: 0 = none, 1 = full, 2 = incremental.
+  result = 1
+  if capabilities == nil or capabilities.kind != JObject or
+     not capabilities.hasKey("textDocumentSync"):
+    return
+  let sync = capabilities["textDocumentSync"]
+  case sync.kind
+  of JInt:
+    let kind = sync.getInt()
+    if kind in {0, 1, 2}: result = kind
+  of JObject:
+    if sync.hasKey("change") and sync["change"].kind == JInt:
+      let kind = sync["change"].getInt()
+      if kind in {0, 1, 2}: result = kind
+  else:
+    discard
 
 proc sendRpc(client: LSPClient, payload: string) {.async.} =
   ## Serialize LSP writes so concurrent coroutines never interleave frames.
@@ -94,8 +114,11 @@ proc startLSP*(language, serverName: string, initOptions: JsonNode = newJObject(
     state: lspInitializing,
     nextId: 1,
     language: language,
+    textSyncKind: 1,
   )
   client.pending = initTable[int, PendingRequest]()
+  client.documentVersions = initTable[string, int]()
+  client.documentTexts = initTable[string, string]()
 
   let exe = serverName
   if exe.len == 0:
@@ -183,6 +206,9 @@ proc startLSP*(language, serverName: string, initOptions: JsonNode = newJObject(
           "workspaceFolders": true,
           "configuration": true
         },
+        "general": {
+          "positionEncodings": ["utf-16"]
+        },
         "window": {},
         "experimental": {}
       },
@@ -225,6 +251,10 @@ proc startLSP*(language, serverName: string, initOptions: JsonNode = newJObject(
         except CatchableError as te:
           stderr.writeLine("[lsp-client] error: failed to terminate process: " & te.msg)
       return client
+
+    if initResp.hasKey("result") and initResp["result"].kind == JObject and
+       initResp["result"].hasKey("capabilities"):
+      client.textSyncKind = parseTextDocumentSyncKind(initResp["result"]["capabilities"])
 
     # Send initialized notification
     let initializedNotif = %*{ "jsonrpc": "2.0", "method": "initialized", "params": {} }
@@ -423,10 +453,79 @@ proc sendNotification(client: LSPClient; methodName: string; params: JsonNode) {
 
 # Document sync
 
+proc isUtf8Continuation(c: char): bool {.inline.} =
+  (uint8(c) and 0xC0'u8) == 0x80'u8
+
+proc lspPositionAtByteOffset*(text: string, byteOffset: int): LSPPosition =
+  ## Converts a byte offset to the default LSP UTF-16 line/character position.
+  let limit = clamp(byteOffset, 0, text.len)
+  var i = 0
+  var line = 0
+  var character = 0
+  while i < limit:
+    if text[i] == '\r':
+      if i + 1 < limit and text[i + 1] == '\n':
+        i += 2
+      else:
+        inc i
+      inc line
+      character = 0
+    elif text[i] == '\n':
+      inc i
+      inc line
+      character = 0
+    else:
+      let b = uint8(text[i])
+      let width = if b < 0x80'u8: 1 elif b < 0xE0'u8: 2 elif b < 0xF0'u8: 3 else: 4
+      character += (if width == 4: 2 else: 1)
+      i += min(width, limit - i)
+  LSPPosition(line: line, character: character)
+
+proc incrementalContentChange*(oldText, newText: string): Option[LSPTextEdit] =
+  ## Computes a minimal single-range replacement between two synced versions.
+  if oldText == newText:
+    return none(LSPTextEdit)
+
+  let minLen = min(oldText.len, newText.len)
+  var prefix = 0
+  while prefix < minLen and oldText[prefix] == newText[prefix]:
+    inc prefix
+
+  while prefix > 0 and prefix < oldText.len and isUtf8Continuation(oldText[prefix]):
+    dec prefix
+  if prefix > 0 and prefix < oldText.len and
+     oldText[prefix - 1] == '\r' and oldText[prefix] == '\n':
+    dec prefix
+
+  var suffixLen = 0
+  while suffixLen < minLen - prefix and
+        oldText[oldText.len - 1 - suffixLen] == newText[newText.len - 1 - suffixLen]:
+    inc suffixLen
+
+  var oldEnd = oldText.len - suffixLen
+  var newEnd = newText.len - suffixLen
+  while oldEnd < oldText.len and newEnd < newText.len and
+        isUtf8Continuation(oldText[oldEnd]):
+    inc oldEnd
+    inc newEnd
+  if oldEnd > 0 and oldEnd < oldText.len and newEnd < newText.len and
+     oldText[oldEnd - 1] == '\r' and oldText[oldEnd] == '\n':
+    inc oldEnd
+    inc newEnd
+
+  some(LSPTextEdit(
+    range: LSPRange(
+      start: lspPositionAtByteOffset(oldText, prefix),
+      `end`: lspPositionAtByteOffset(oldText, oldEnd)
+    ),
+    newText: newText[prefix ..< newEnd]
+  ))
+
 proc didOpen*(client: LSPClient; path, content: string) {.async.} =
   if not client.isReady: return
   let uri = toFileUri(path)
   client.documentVersions[uri] = 1
+  client.documentTexts[uri] = content
   let params = %*{
     "textDocument": {
       "uri": uri,
@@ -438,20 +537,38 @@ proc didOpen*(client: LSPClient; path, content: string) {.async.} =
   await client.sendNotification("textDocument/didOpen", params)
 
 proc didChange*(client: LSPClient; path, content: string) {.async.} =
-  if not client.isReady: return
+  if not client.isReady or client.textSyncKind == 0: return
   let uri = toFileUri(path)
+  var changesJson: JsonNode
+  if client.textSyncKind == 2 and client.documentTexts.hasKey(uri):
+    let previous = client.documentTexts[uri]
+    let editOpt = incrementalContentChange(previous, content)
+    if editOpt.isNone:
+      return
+    let edit = editOpt.get()
+    changesJson = newJArray()
+    changesJson.add(%*{
+      "range": {
+        "start": { "line": edit.range.start.line, "character": edit.range.start.character },
+        "end": { "line": edit.range.`end`.line, "character": edit.range.`end`.character }
+      },
+      "text": edit.newText
+    })
+  else:
+    changesJson = newJArray()
+    changesJson.add(%*{ "text": content })
+
   var version = 2
   if client.documentVersions.hasKey(uri):
     version = client.documentVersions[uri] + 1
   client.documentVersions[uri] = version
+  client.documentTexts[uri] = content
   let params = %*{
     "textDocument": {
       "uri": uri,
       "version": version
     },
-    "contentChanges": [
-      { "text": content }
-    ]
+    "contentChanges": changesJson
   }
   await client.sendNotification("textDocument/didChange", params)
 
@@ -459,6 +576,7 @@ proc didClose*(client: LSPClient; path: string) {.async.} =
   if not client.isReady: return
   let uri = toFileUri(path)
   client.documentVersions.del(uri)
+  client.documentTexts.del(uri)
   let params = %*{
     "textDocument": { "uri": uri }
   }

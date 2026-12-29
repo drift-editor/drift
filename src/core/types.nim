@@ -72,27 +72,6 @@ type
     useSpaces*: bool
     lineEnding*: LineEnding
   
-  EditOperation* = enum
-    eoInsert = "insert"
-    eoDelete = "delete"
-    eoReplace = "replace"
-  
-  TextEdit* = object
-    operation*: EditOperation
-    position*: CursorPos
-    content*: string
-    previousContent*: string
-  
-  Document* = ref object
-    lines*: seq[string]
-    metadata*: DocumentMetadata
-    undoStack*: seq[TextEdit]
-    redoStack*: seq[TextEdit]
-    maxUndoSize*: int
-    isModified*: bool
-    version*: int
-    hasTrailingNewline*: bool
-  
   DocumentStats* = object
     lineCount*: int
     characterCount*: int

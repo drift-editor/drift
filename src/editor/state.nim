@@ -2,14 +2,13 @@
 ## Central state management for the editor
 
 import std/[options, tables, times, os, strutils]
-import ../core/[types, document, history, errors, selection]
+import ../core/[types, document, errors, selection]
 
 type
   EditorState* = ref object
     # Core document
     document*: Document
-    history*: History
-    
+
     # Cursor and selection
     cursor*: CursorPos
     selection*: Selection
@@ -47,7 +46,6 @@ type
 proc createEditorState*(): EditorState =
   EditorState(
     document: newDocument(),
-    history: newHistory(),
     cursor: CursorPos(line: 0, col: 0),
     selection: emptySelection(CursorPos(line: 0, col: 0)),
     desiredColumn: 0,
@@ -77,7 +75,6 @@ proc notify*(state: EditorState, kind: StateChangeKind) =
 
 proc loadDocument*(state: EditorState, content, path: string) =
   state.document = newDocument(content)
-  state.history = newHistory()
   state.cursor = CursorPos(line: 0, col: 0)
   state.selection = emptySelection(state.cursor)
   state.desiredColumn = 0
@@ -140,9 +137,12 @@ proc moveCursorChar*(state: EditorState, delta: int, extendSelection: bool = fal
 
 proc moveCursorWord*(state: EditorState, forward: bool, extendSelection: bool = false) =
   ## Move cursor to next/previous word
-  if state.cursor.line < 0 or state.cursor.line >= state.document.lines.len:
+  if state.cursor.line < 0 or state.cursor.line >= state.document.lineCount:
     return
-  let line = state.document.lines[state.cursor.line]
+  let lineResult = state.document.getLine(state.cursor.line)
+  if lineResult.isErr:
+    return
+  let line = lineResult.value
   var newCol = state.cursor.col
   
   if forward:
@@ -230,9 +230,12 @@ proc deleteChar*(state: EditorState, forward: bool = true) =
 
 proc insertNewline*(state: EditorState) =
   ## Insert newline with auto-indent
-  if state.cursor.line < 0 or state.cursor.line >= state.document.lines.len:
+  if state.cursor.line < 0 or state.cursor.line >= state.document.lineCount:
     return
-  let currentLine = state.document.lines[state.cursor.line]
+  let lineResult = state.document.getLine(state.cursor.line)
+  if lineResult.isErr:
+    return
+  let currentLine = lineResult.value
   var indent = ""
   for c in currentLine:
     if c == ' ' or c == '\t':

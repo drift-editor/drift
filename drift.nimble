@@ -7,8 +7,9 @@ license       = "AGPL-3.0 or Commercial"
 srcDir        = "src"
 bin           = @["drift"]
 
-requires "nim >= 2.0.2"
+requires "nim >= 2.2.12"
 requires "chronos >= 4.2"
+requires "https://github.com/elcritch/thetos >= 0.18.0"
 requires "https://github.com/bung87/lsp_client >= 0.5.1"
 requires "pixie >= 5.0.0"
 requires "yaml"
