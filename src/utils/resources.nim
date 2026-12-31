@@ -2,22 +2,31 @@
 
 import std/os
 
+when defined(macosx):
+  import std/strutils
+  import darwin/foundation/[nsbundle, nsstring]
+
+when defined(macosx):
+  proc isRunningInBundle(): bool =
+    let mainBundle = NSBundle.mainBundle()
+    if mainBundle == nil:
+      return false
+    result = ".app" in $mainBundle.bundlePath()
+
 proc resourceDir*(): string =
-  ## The directory holding fonts, themes and icons. Check the layouts the app
-  ## can be run from: next to the executable, inside a macOS app bundle, in a
-  ## Linux installation, and finally the source tree used during development.
-  let exeDir = getAppDir()
-  let candidates = [
-    exeDir / "resources",
-    exeDir.parentDir / "resources",
-    exeDir.parentDir / "Resources" / "resources",
-    exeDir / "usr" / "share" / "drift" / "resources",
-    exeDir.parentDir / "share" / "drift" / "resources",
-    getCurrentDir() / "resources",
-    currentSourcePath().parentDir.parentDir.parentDir / "resources"
-  ]
-  for candidate in candidates:
-    if fileExists(candidate / "FiraCode-Regular.ttf") and
-       dirExists(candidate / "themes") and dirExists(candidate / "icons"):
-      return candidate
-  result = exeDir / "resources"
+  ## The directory holding fonts, themes and icons.
+  when defined(macosx):
+    if isRunningInBundle():
+      result = getAppDir() / ".." / "Resources" / "resources"
+    else:
+      result = getCurrentDir() / "resources"
+  elif defined(linux):
+    when defined(release):
+      if existsEnv("APPDIR"):
+        result = getEnv("APPDIR") / "usr" / "share" / "drift" / "resources"
+      else:
+        result = "/usr/share/drift/resources"
+    else:
+      result = getCurrentDir() / "resources"
+  else:
+    result = getCurrentDir() / "resources"
