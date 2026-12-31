@@ -540,6 +540,9 @@ template buildEditorRoot*(app, layout): Node =
       if strip.dotsRect.contains(pos):
         app.showTerminalMenu(e.x, e.y)
         return true
+      if strip.vtermRect.contains(pos):
+        app.showVTermTab()
+        return true
       for i, r in strip.extraSessionRects:
         if r.contains(pos):
           if e.x >= r.x + r.w - TermTabCloseWidth:

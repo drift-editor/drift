@@ -10,6 +10,7 @@ proc cancelActiveInteraction*(app: App) =
   of ikEditorSelect, ikEditorScrollbar:
     if active.ownerId == "terminal":
       app.term.cancelPointerInteraction()
+      app.vterm.cancelSelection()
     elif active.paneId >= 0:
       let node = app.editorTree.findPaneNode(active.paneId)
       if node != nil:
@@ -37,6 +38,10 @@ proc terminalContentBounds(layout: AppLayout): coords.Rect =
 proc handleTerminalInput(app: App; e: Event; layout: AppLayout): bool =
   if not app.showTerminal or app.bottomPanelTab in ["problems", "debug"]:
     return false
+  if app.bottomPanelTab == "vterm":
+    let bounds = terminalContentBounds(layout)
+    let focused = app.focus == afTerminal or e.kind == MouseWheelEvent
+    return app.vterm.handleInput(e, bounds, focused, app.term.cwd)
   let bounds = terminalContentBounds(layout)
   let focused = app.focus == afTerminal or e.kind == MouseWheelEvent
   let immediate = app.term.handleInput(e, bounds, focused)
@@ -192,7 +197,9 @@ proc updateActiveInteraction(app: App; e: Event; layout: AppLayout;
     if active.splitIndex >= 0 and active.splitIndex < editorLayout.splits.len:
       editorLayout.splits[active.splitIndex].resizeSplit(e.x, e.y)
   of ikEditorSelect, ikEditorScrollbar:
-    if active.ownerId == "terminal":
+    if active.ownerId == "terminal" and app.bottomPanelTab == "vterm":
+      discard app.handleTerminalInput(e, layout)
+    elif active.ownerId == "terminal":
       let bounds = terminalContentBounds(layout)
       let focused = app.focus == afTerminal
       let immediate = app.term.handleInput(e, bounds, focused)
@@ -306,6 +313,22 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
       app.contextMenu.addItem("sendAllMessagesToAgent", "Send All Messages to Agent",
         proc() = app.sendProblemMessagesToAgent(allMessages),
         enabled = hasAll)
+      app.contextMenu.showAt(e.x, e.y, app.width, app.height)
+      return true
+    if app.showTerminal and app.bottomPanelTab == "vterm" and
+       terminalContentBounds(layout).contains(point(e.x, e.y)):
+      let hasSel = app.vterm.hasSelection()
+      let canCopyPaste = app.vterm.isRunning()
+      app.contextMenu.clear()
+      app.contextMenu.addItem("vterm.copy", "Copy",
+        proc() = app.vterm.copySelection(), enabled = hasSel)
+      app.contextMenu.addItem("vterm.paste", "Paste",
+        proc() = app.vterm.paste(), enabled = canCopyPaste)
+      app.contextMenu.addSeparator()
+      app.contextMenu.addItem("vterm.clearScrollback", "Clear Scrollback",
+        proc() = app.vterm.clearScrollback())
+      app.contextMenu.addItem("vterm.restart", "Restart Shell",
+        proc() = app.vterm.restart(app.term.cwd))
       app.contextMenu.showAt(e.x, e.y, app.width, app.height)
       return true
     for entry in editorLayout.panes:
@@ -781,6 +804,13 @@ proc handleKeyDown(app: App; e: Event; layout: AppLayout;
       return true
   else:
     discard
+  if app.focus == afTerminal and app.showTerminal and
+     app.bottomPanelTab == "vterm":
+    if app.handleTerminalInput(e, layout):
+      return true
+    if not (GuiPressed in e.mods) and
+       not (CtrlPressed in e.mods and AltPressed in e.mods):
+      return true
   # Editor edit commands must only act on the editor. When another panel has
   # focus (e.g. the AI composer), editing chords are consumed by that panel or
   # ignored instead of mutating the active buffer.

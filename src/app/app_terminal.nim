@@ -74,6 +74,7 @@ type
     termRect*: coords.Rect        ## Terminal tab itself == session 0
     dotsRect*: coords.Rect        ## ⋯ menu at right edge of Terminal tab
     debugRect*: coords.Rect
+    vtermRect*: coords.Rect        ## PTY (terminex) tab, left of close button
     extraSessionRects*: seq[coords.Rect]  ## terms[1..], placed after Debug
 
 proc bottomTabStrip*(app: App; hdr: coords.Rect): BottomTabStrip =
@@ -85,12 +86,18 @@ proc bottomTabStrip*(app: App; hdr: coords.Rect): BottomTabStrip =
   result.dotsRect = rect(hdr.x + BottomTabWidth * 2 - TermDotsWidth, hdr.y,
                          TermDotsWidth, hdr.h)
   result.debugRect = rect(hdr.x + BottomTabWidth * 2, hdr.y, BottomTabWidth, hdr.h)
+  result.vtermRect = rect(hdr.x + hdr.w - 30 - VTermTabWidth, hdr.y, VTermTabWidth, hdr.h)
   var x = hdr.x + BottomTabWidth * 3
-  let maxEnd = hdr.x + hdr.w - 30
+  let maxEnd = result.vtermRect.x - 4
   for i in 1 ..< app.terms.len:
     if x + BottomTabWidth > maxEnd: break
     result.extraSessionRects.add(rect(x, hdr.y, BottomTabWidth, hdr.h))
     x += BottomTabWidth
+
+proc showVTermTab*(app: App) =
+  app.showTerminal = true
+  app.bottomPanelTab = "vterm"
+  app.focus = afTerminal
 
 proc showTerminalMenu*(app: App; x, y: int) =
   ## The ⋯ on the Terminal tab: session and selection actions.
@@ -110,4 +117,7 @@ proc showTerminalMenu*(app: App; x, y: int) =
   app.contextMenu.addCheckbox("terminal.copyOnSelect", "Copy on Select",
     app.config.terminalCopyOnSelect,
     proc() = app.toggleTermCopyOnSelect())
+  app.contextMenu.addSeparator()
+  app.contextMenu.addItem("terminal.openPty", "Open PTY Terminal",
+    proc() = app.showVTermTab())
   app.contextMenu.showAt(x, y, app.width, app.height)

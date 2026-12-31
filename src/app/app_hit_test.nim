@@ -69,7 +69,8 @@ proc terminalHeaderHit(app: App; layout: AppLayout; x, y: int): HitTarget =
   var onControl = x > hdr.x + hdr.w - 30 or
                   strip.problemsRect.contains(p) or
                   strip.termRect.contains(p) or
-                  strip.debugRect.contains(p)
+                  strip.debugRect.contains(p) or
+                  strip.vtermRect.contains(p)
   if not onControl:
     for r in strip.extraSessionRects:
       if r.contains(p): onControl = true; break
