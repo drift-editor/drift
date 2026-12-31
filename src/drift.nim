@@ -5,6 +5,7 @@ import app/app
 import core/config
 import core/cli
 import core/env_guard
+import core/path_env
 
 proc printUsage() =
   echo "Drift Editor"
@@ -27,6 +28,7 @@ proc printUsage() =
 
 proc main() =
   scrubDyldLibraryPathAndReexec()
+  setupPath()
   var config = loadConfig()
 
   var args: seq[string] = @[]
