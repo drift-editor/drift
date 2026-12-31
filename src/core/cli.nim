@@ -40,11 +40,11 @@ proc normalizeBottom(value: string; errors: var seq[string]): string =
   case value.toLowerAscii()
   of "problems", "problem": "problems"
   of "terminal", "term": "terminal"
-  of "pty", "vterm": "vterm"
+  of "pty", "vterm": "terminal"
   of "debug": "debug"
   of "none", "hidden", "off": "none"
   else:
-    errors.add("Invalid bottom panel: " & value & " (expected problems|terminal|pty|debug|none)")
+    errors.add("Invalid bottom panel: " & value & " (expected problems|terminal|debug|none)")
     ""
 
 proc parseCli*(args: openArray[string]; config: var AppConfig): CliOptions =

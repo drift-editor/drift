@@ -58,7 +58,7 @@ app.aiPanelVisible = false
 app.width = 1000
 app.height = 700
 # createApp does not run init(); set up the first session by hand.
-app.terms = @[createTerminal(Font(1), driftSyneditTheme())]
+app.terms = @[createVTermView(Font(1))]
 app.activeTerm = 0
 app.termNums = @[1]
 app.nextTermNum = 2
@@ -85,41 +85,12 @@ check(app.terms.len == 1, "one fresh background session kept")
 check(app.termNums == @[1], "numbering reset for next open")
 check(not app.showTerminal, "closing last session hides the panel")
 
-# --- copy action ---
-app.term.ed.setText("hello terminal world")
-app.term.ed.selectAll()
+# --- lazy sessions: copy/clear actions are safe before a shell is spawned ---
+clipboard = "sentinel"
 app.terminalCopySelection()
-check(clipboard == "hello terminal world", "copy selection, got: " & clipboard)
-
-# --- clear action ---
-app.term.clearScreen()
-var txt = ""
-for i in 0 ..< app.term.ed.len: txt.add app.term.ed[i]
-check("hello terminal world" notin txt, "clear removes output")
-check(txt.endsWith(">"), "clear keeps prompt")
-
-# --- copy-on-select hook fires on mouse-up ---
-app.config.terminalCopyOnSelect = true
-clipboard = ""
-app.term.ed.setText("select me")
-app.term.ed.selectAll()
-var layout: AppLayout
-layout.term = rect(0, 500, 1000, 200)
-app.terminalInputActive = true
-app.terminalInputEvent = Event(kind: MouseUpEvent, x: 10, y: 520)
-app.terminalInputBounds = rect(0, 524, 1000, 176)
-app.terminalInputImmediate = TermAction(kind: noAction)
-app.finishTerminalInput(layout)
-check(clipboard == "select me", "copy-on-select on mouse-up, got: " & clipboard)
-# with the setting off, nothing is copied
-app.config.terminalCopyOnSelect = false
-clipboard = ""
-app.terminalInputActive = true
-app.terminalInputEvent = Event(kind: MouseUpEvent, x: 10, y: 520)
-app.terminalInputBounds = rect(0, 524, 1000, 176)
-app.terminalInputImmediate = TermAction(kind: noAction)
-app.finishTerminalInput(layout)
-check(clipboard == "", "no copy when disabled")
+check(clipboard == "sentinel", "copy with no selection leaves clipboard unchanged")
+app.terminalClear()
+check(true, "clear on lazy unspawned session is safe")
 
 # --- toggle persists ---
 app.toggleTermCopyOnSelect()
@@ -213,6 +184,34 @@ discard app.dispatchInputEvent(Event(kind: MouseDownEvent,
   x: dotsX + 20, y: closeItemY, button: LeftButton, clicks: 1), layout2, edLayout2)
 check(not app.showTerminal and app.terms.len == 1,
       "closing the last session closes the terminal panel")
+
+# Unified PTY sessions in the original Terminal tabs: default tab is "terminal",
+# extra PTY sessions reuse extraSessionRects, Ctrl+Alt+T adds one from editor.
+let freshApp = createApp(config.defaultConfig())
+check(freshApp.bottomPanelTab == "terminal",
+      "default bottomPanelTab is the original Terminal tab")
+app.showTerminal = true
+app.bottomPanelTab = "terminal"
+app.focus = afEditor
+let beforePty = app.terms.len
+app.rootNode = buildNodeTree(app, layout2)
+discard app.dispatchInputEvent(Event(kind: KeyDownEvent, key: KeyT,
+  mods: {CtrlPressed, AltPressed}), layout2, edLayout2)
+check(app.terms.len == beforePty + 1 and app.activeTerm == app.terms.len - 1 and
+      app.bottomPanelTab == "terminal" and app.showTerminal,
+      "Ctrl+Alt+T creates a PTY session in the existing Terminal tabs")
+app.switchTermSession(0)
+check(app.activeTerm == 0 and app.bottomPanelTab == "terminal",
+      "clicking/switching session 0 selects the Terminal tab")
+
+# Project directory propagation: termInitialCwd follows fileExplorer rootPath.
+let projDir = getTempDir() / ("drift_proj_cwd_" & $getCurrentProcessId())
+createDir(projDir)
+app.fileExplorer = newFileExplorer()
+app.fileExplorer.setRootPath(projDir)
+check(app.termInitialCwd() == projDir, "termInitialCwd uses project rootPath")
+app.closeTermSession(app.activeTerm)
+removeDir(projDir)
 
 for i in 0 ..< app.terms.len: app.terms[i].shutdown()
 echo "ALL PASS"

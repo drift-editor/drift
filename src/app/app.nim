@@ -3,7 +3,7 @@
 import std/[os, osproc, strutils, json, options, monotimes, times, atomics, tables, sets, sequtils]
 import uirelays
 import chronos
-import ../widgets/[synedit, terminal, vterm]
+import ../widgets/[synedit, vterm]
 import ../widgets/theme as synTheme
 import ../ui/[tabs, command_palette, search_panel, notification, dialog, context_menu, file_explorer, git_panel, welcome_screen, theme, hover_tooltip, file_dialog, statusbar, icons, theme_loader, theme_selector, location_picker, node, diagnostics_panel, ai_panel, debug_panel, debug_sidebar, outline_panel, remote_dialog, model_select_dialog, completion]
 import explorer_context
@@ -90,15 +90,14 @@ type
     debugPanel: DebugPanel
     debugSidebar: DebugSidebar
     outlinePanel: OutlinePanel
-    bottomPanelTab: string  ## "terminal", "vterm", "problems" or "debug"
+    bottomPanelTab: string  ## "terminal", "problems" or "debug"
 
     # Widgets
     tabBar: TabBar
     fileExplorer: FileExplorer
     gitPanel: GitPanel
     statusBar: StatusBar
-    terms: seq[Terminal]   ## terminal sessions (F22); one per running shell
-    vterm: VTermView       ## full-screen-grid PTY terminal (terminex) tab
+    terms: seq[VTermView]  ## terminal sessions (F22): full PTY shells via terminex
     activeTerm: int        ## index into terms
     termNums: seq[int]     ## stable display numbers, parallel to terms
     nextTermNum: int
@@ -213,10 +212,6 @@ type
     editorInputPaneId: int
     editorInputEvent: Event
     editorInputImmediate: EditAction
-    terminalInputActive: bool
-    terminalInputEvent: Event
-    terminalInputImmediate: TermAction
-    terminalInputBounds: coords.Rect
     lastStatusText: string
     lastCurrentLine, lastCurrentCol: int
     lastKeybindingsMtime: float
@@ -234,7 +229,6 @@ const
   GitPanelRefreshMaxDelayMs = 1500
   # Bottom-panel header geometry (shared by render and hit testing)
   BottomTabWidth = 90          ## Problems / Terminal / Debug tab cells
-  VTermTabWidth = 76           ## PTY tab cell anchored left of the close button
   TermDotsWidth = 24           ## ⋯ menu zone at the right edge of Terminal tab
   TermTabCloseWidth = 16       ## × zone at the right of an extra session tab
 
@@ -255,6 +249,8 @@ template term*(app: App): untyped =
   ## The active terminal session. Kept spelled `app.term` so the many call
   ## sites read as before; sessions are managed in app_terminal.
   app.terms[app.activeTerm]
+
+
 
 proc markGitPanelDirty*(app: App; delayMs = GitPanelRefreshDebounceMs;
                         nowTick = getTicks()) =
@@ -360,8 +356,7 @@ proc setTheme*(app: App, name: string) =
       app.buffers[i].diffView.leftEd.theme = driftSyneditTheme()
       app.buffers[i].diffView.rightEd.theme = driftSyneditTheme()
       app.buffers[i].diffView.applyDecorations()
-  for i in 0 ..< app.terms.len:
-    app.terms[i].ed.theme = driftSyneditTheme()
+
   app.comp.theme = app.editorTheme()
 
 proc saveAppConfig(app: App) =
@@ -411,7 +406,7 @@ proc showWorkspaceSearch*(app: App) =
   app.focus = afSearch
 
 proc createApp*(config: cfg.AppConfig = cfg.defaultConfig()): App =
-  var app = App(config: config, initialAiAgent: config.aiAgent, interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, showOutlinePanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
+  var app = App(config: config, initialAiAgent: config.aiAgent, bottomPanelTab: "terminal", interaction: newInteractionController(), screen: asWelcome, currentBuffer: -1, editorTree: newEditorPaneTree(), activePaneId: 0, nextPaneId: 1, nextBufferId: 0, sidebarVisible: true, showGitPanel: false, showSearchPanel: false, showDebugPanel: false, showOutlinePanel: false, terminalHeight: TerminalHeight, sidebarWidth: SidebarWidth, aiPanelVisible: false, aiPanelWidth: RightPanelWidth, hoverPendingPos: -1, hoverPendingTick: high(int), hoverRequestPos: -1, hoverRequestId: -1, aiPanel: newAIPanel(aiPlaceholder(config.aiAgent)), debugState: dssOff, debugStopThreadId: 0, breakpoints: @[], closedTabs: @[], clipboardHistory: @[], clipboardHistoryIndex: 0, externalChangeSuppressed: initHashSet[string](), externalChangePending: initHashSet[string]())
   app.lastBracketCacheId = -1
   app.refreshAiIdentity()
   app.aiPanel.modelPreset = config.aiModelPreset
@@ -722,12 +717,12 @@ proc init*(app: App) =
 
   app.statusBar = newStatusBar()
 
-  # Terminal (first session; more via New Terminal, F22)
-  app.terms = @[createTerminal(app.termFont, driftSyneditTheme())]
+  # Terminal (first lazy PTY session; more via New Terminal, F22)
+  app.terms = @[createVTermView(app.termFont)]
   app.activeTerm = 0
   app.termNums = @[1]
   app.nextTermNum = 2
-  app.vterm = createVTermView(app.termFont)
+  app.bottomPanelTab = "terminal"
 
   # Overlays
   app.commandPalette = newCommandPalette()
@@ -887,8 +882,6 @@ proc configureStartupView*(app: App; showAi: bool;
     else:
       app.showTerminal = true
       app.bottomPanelTab = bottomPanel
-      if bottomPanel == "vterm":
-        app.focus = afTerminal
 
 proc setStartupPosition*(app: App; line, col: int) =
   ## Move the current editor to a 1-based line/column after opening a file.
@@ -1061,7 +1054,8 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     if app.gitPanelDirty and app.showGitPanel and app.sidebarVisible:
       let remaining = app.gitPanelRefreshDueTick - getTicks()
       waitMs = min(waitMs, max(1, remaining))
-    if app.showTerminal and app.bottomPanelTab == "vterm" and app.vterm.isRunning():
+    if app.showTerminal and app.bottomPanelTab notin ["problems", "debug"] and
+       app.term.isRunning():
       waitMs = min(waitMs, 16)
     discard waitEvent(e, waitMs, {WantTextInput})
 
@@ -1101,9 +1095,11 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
 
     if not running:
       break
-    if app.vterm.hasSession() and
-       (not app.showTerminal or app.bottomPanelTab != "vterm"):
-      discard app.vterm.poll()
+    let visibleTerm = if app.showTerminal and
+      app.bottomPanelTab notin ["problems", "debug"]: app.activeTerm else: -1
+    for i in 0 ..< app.terms.len:
+      if i != visibleTerm and app.terms[i].isRunning():
+        discard app.terms[i].poll()
     if not sawVisualEvent:
       continue
 
@@ -1626,7 +1622,7 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
     # Status bar
     app.updateStatus()
     app.statusBar.activeRightIndex =
-      if app.showTerminal and app.bottomPanelTab in ["terminal", "vterm"]:
+      if app.showTerminal and app.bottomPanelTab == "terminal":
         app.statusBar.terminalIndex
       else:
         -1
@@ -1675,7 +1671,6 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         fillRect(rect(strip.dotsRect.x + 7 + i * 5, dotsY, 3, 3),
                  currentTheme.getColor(tcTextSecondary))
       drawBottomTab(strip.debugRect, "Debug", app.bottomPanelTab == "debug")
-      drawBottomTab(strip.vtermRect, "PTY", app.bottomPanelTab == "vterm")
 
       for i, r in strip.extraSessionRects:
         let si = i + 1
@@ -1694,12 +1689,10 @@ proc run*(app: App; screenshotPath = ""; screenshotDelayMs = 1000) =
         app.diagPanel.render(termContentBounds, app.font, app.uiFont)
       elif app.bottomPanelTab == "debug":
         app.debugPanel.render(termContentBounds, app.font, app.uiFont)
-      elif app.bottomPanelTab == "vterm":
-        app.vterm.render(termContentBounds, app.focus == afTerminal, app.term.cwd)
       else:
         # Terminal content
-        app.term.render(termContentBounds, app.focus == afTerminal)
-        app.finishTerminalInput(layout)
+        app.term.copyOnSelect = app.config.terminalCopyOnSelect
+        app.term.render(termContentBounds, app.focus == afTerminal, termInitialCwd(app))
     # Welcome screen (behind overlays)
     if app.screen == asWelcome:
       app.welcomeScreen.render(app.width, app.height, app.uiFont)
@@ -1749,7 +1742,6 @@ proc cleanup*(app: App) =
     app.dapThread.shutdown()
   for i in 0 ..< app.terms.len:
     app.terms[i].shutdown()
-  app.vterm.shutdown()
   closeFont(app.font)
   if app.uiFont != app.font:
     closeFont(app.uiFont)

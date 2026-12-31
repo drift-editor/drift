@@ -62,6 +62,7 @@ template registerPaletteCommands*(app: untyped): untyped =
       if app.showTerminal: app.focus = afTerminal else: app.focus = afEditor)
   app.commandPalette.registerCommand("terminal.new", "New Terminal", "Open another terminal session", ccView, "Ctrl+Alt+T",
     proc() = discard app.newTermSession())
+
   app.commandPalette.registerCommand("terminal.close", "Close Terminal", "Close the active terminal session", ccView, "",
     proc() = app.closeTermSession(app.activeTerm))
   app.commandPalette.registerCommand("terminal.copy", "Terminal: Copy", "Copy the terminal selection to the clipboard", ccView, "",

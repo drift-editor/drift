@@ -107,6 +107,7 @@ template initCommands*(app: untyped): untyped =
     # Terminal sessions and actions (F22/F23)
     app.commands.bindKey({CtrlPressed, AltPressed}, KeyT, "terminal.new")
     app.commands.register("terminal.new") do (): discard app.newTermSession()
+
     app.commands.register("terminal.close") do ():
       app.closeTermSession(app.activeTerm)
     app.commands.register("terminal.copy") do (): app.terminalCopySelection()

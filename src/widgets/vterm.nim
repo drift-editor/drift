@@ -20,7 +20,7 @@ type
   VTermView* = object
     font: Font
     session*: VTermSession
-    cwd: string
+    cwd*: string
     failed: string
     lastArea: coords.Rect
     cwExact: float
@@ -30,6 +30,7 @@ type
     selAnchorAbs, selAnchorCol: int
     selCaretAbs, selCaretCol: int
     hasSel: bool
+    copyOnSelect*: bool
     trackingDown: bool
     trackingBtn: TerminexMouseButton
 
@@ -133,12 +134,21 @@ proc clearScrollback*(v: var VTermView) =
 proc cancelSelection*(v: var VTermView) =
   v.selecting = false
 
+proc cancelPointerInteraction*(v: var VTermView) =
+  v.cancelSelection()
+
 proc writeSession(v: var VTermView; data: string) =
   if v.session != nil and v.session.running() and data.len > 0:
     try:
       v.session.write(data)
     except CatchableError:
       discard
+
+proc clearTerminal*(v: var VTermView) =
+  v.clearScrollback()
+  v.hasSel = false
+  if v.session != nil and v.session.running():
+    v.writeSession("\x0c")
 
 proc hasSelection*(v: VTermView): bool =
   v.hasSel and (v.selAnchorAbs, v.selAnchorCol) != (v.selCaretAbs, v.selCaretCol)
@@ -324,14 +334,14 @@ proc handleKey*(v: var VTermView; e: Event): bool =
     else:
       return false
 
+  if CtrlPressed in e.mods and AltPressed in e.mods:
+    return false
+
   if v.session == nil or not v.session.running():
     if e.key == KeyEnter:
       v.restart(v.cwd)
       return true
     return true
-
-  if CtrlPressed in e.mods and AltPressed in e.mods:
-    return false
 
   v.scrollOffset = 0
   v.hasSel = false
@@ -367,7 +377,10 @@ proc handleInput*(v: var VTermView; e: Event; area: coords.Rect; focused: bool;
   v.cwExact = cw
   v.cellH = ch
 
-  if e.kind in {KeyDownEvent, TextInputEvent, MouseDownEvent} and v.session == nil:
+  let wantsSpawn = e.kind == TextInputEvent or e.kind == MouseDownEvent or
+    (e.kind == KeyDownEvent and GuiPressed notin e.mods and
+     not (CtrlPressed in e.mods and AltPressed in e.mods))
+  if wantsSpawn and v.session == nil:
     v.spawnSession(area, v.cwd)
 
   if v.session != nil:
@@ -474,6 +487,8 @@ proc handleInput*(v: var VTermView; e: Event; area: coords.Rect; focused: bool;
       v.selecting = false
       if not v.hasSelection():
         v.hasSel = false
+      elif v.copyOnSelect:
+        v.copySelection()
       return true
     return false
   else:

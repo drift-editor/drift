@@ -10,7 +10,6 @@ proc cancelActiveInteraction*(app: App) =
   of ikEditorSelect, ikEditorScrollbar:
     if active.ownerId == "terminal":
       app.term.cancelPointerInteraction()
-      app.vterm.cancelSelection()
     elif active.paneId >= 0:
       let node = app.editorTree.findPaneNode(active.paneId)
       if node != nil:
@@ -38,64 +37,10 @@ proc terminalContentBounds(layout: AppLayout): coords.Rect =
 proc handleTerminalInput(app: App; e: Event; layout: AppLayout): bool =
   if not app.showTerminal or app.bottomPanelTab in ["problems", "debug"]:
     return false
-  if app.bottomPanelTab == "vterm":
-    let bounds = terminalContentBounds(layout)
-    let focused = app.focus == afTerminal or e.kind == MouseWheelEvent
-    return app.vterm.handleInput(e, bounds, focused, app.term.cwd)
   let bounds = terminalContentBounds(layout)
   let focused = app.focus == afTerminal or e.kind == MouseWheelEvent
-  let immediate = app.term.handleInput(e, bounds, focused)
-  app.terminalInputActive = true
-  app.terminalInputEvent = e
-  app.terminalInputBounds = bounds
-  app.terminalInputImmediate = immediate
-  true
-
-proc finishTerminalInput*(app: App; layout: AppLayout) =
-  if not app.terminalInputActive:
-    return
-  app.terminalInputActive = false
-  let bounds = app.terminalInputBounds
-  let act = app.term.postRenderAction(app.terminalInputEvent, bounds,
-                                      app.terminalInputImmediate)
-  # F23 copy-on-select: a finished mouse selection goes straight to the clipboard
-  if app.config.terminalCopyOnSelect and
-     app.terminalInputEvent.kind == MouseUpEvent and app.term.ed.hasSelection:
-    app.terminalCopySelection()
-  case act.kind
-  of openFile:
-    if fileExists(act.file):
-      discard app.openBuffer(act.file)
-  of saveFile:
-    discard app.saveCurrentBuffer()
-  of ctrlClick:
-    let b = app.term.ed
-    var line = ""
-    if act.pos >= 0 and act.pos < b.len:
-      var a = act.pos
-      while a > 0 and b[a-1] notin {' ', '\L', '\t'}: dec a
-      var z = act.pos
-      while z < b.len and b[z] notin {' ', '\L', '\t'}: inc z
-      for k in a ..< z: line.add b[k]
-    if line.len > 0:
-      let parts = line.split(':')
-      var path = parts[0]
-      if not path.isAbsolute:
-        path = app.term.cwd / path
-      if fileExists(path):
-        let idx = app.openBuffer(path)
-        if idx >= 0 and app.currentBuffer >= 0 and app.currentBuffer < app.buffers.len:
-          var ln = 1
-          var col = 0
-          if parts.len >= 2:
-            try: ln = parseInt(parts[1])
-            except ValueError: discard
-          if parts.len >= 3:
-            try: col = parseInt(parts[2]) - 1
-            except ValueError: discard
-          app.gotoLineNav(app.currentBuffer, ln, max(col, 0))
-  else:
-    discard
+  app.term.copyOnSelect = app.config.terminalCopyOnSelect
+  result = app.term.handleInput(e, bounds, focused, termInitialCwd(app))
 
 proc routeEditorMouse(app: App; paneId: int; e: Event;
                       editorLayout: EditorLayout; hit: HitResult;
@@ -197,16 +142,8 @@ proc updateActiveInteraction(app: App; e: Event; layout: AppLayout;
     if active.splitIndex >= 0 and active.splitIndex < editorLayout.splits.len:
       editorLayout.splits[active.splitIndex].resizeSplit(e.x, e.y)
   of ikEditorSelect, ikEditorScrollbar:
-    if active.ownerId == "terminal" and app.bottomPanelTab == "vterm":
+    if active.ownerId == "terminal":
       discard app.handleTerminalInput(e, layout)
-    elif active.ownerId == "terminal":
-      let bounds = terminalContentBounds(layout)
-      let focused = app.focus == afTerminal
-      let immediate = app.term.handleInput(e, bounds, focused)
-      app.terminalInputActive = true
-      app.terminalInputEvent = e
-      app.terminalInputBounds = bounds
-      app.terminalInputImmediate = immediate
     elif active.paneId >= 0:
       discard app.routeEditorMouse(active.paneId, e, editorLayout,
                                    HitResult(valid: false), activate = false)
@@ -315,20 +252,24 @@ proc handleContextMenuAt*(app: App; layout: AppLayout;
         enabled = hasAll)
       app.contextMenu.showAt(e.x, e.y, app.width, app.height)
       return true
-    if app.showTerminal and app.bottomPanelTab == "vterm" and
+    if app.showTerminal and app.bottomPanelTab notin ["problems", "debug"] and
        terminalContentBounds(layout).contains(point(e.x, e.y)):
-      let hasSel = app.vterm.hasSelection()
-      let canCopyPaste = app.vterm.isRunning()
+      let hasSel = app.term.hasSelection()
+      let canPaste = app.term.isRunning()
       app.contextMenu.clear()
-      app.contextMenu.addItem("vterm.copy", "Copy",
-        proc() = app.vterm.copySelection(), enabled = hasSel)
-      app.contextMenu.addItem("vterm.paste", "Paste",
-        proc() = app.vterm.paste(), enabled = canCopyPaste)
+      app.contextMenu.addItem("term.copy", "Copy",
+        proc() = app.terminalCopySelection(), enabled = hasSel)
+      app.contextMenu.addItem("term.paste", "Paste",
+        proc() = app.term.paste(), enabled = canPaste)
       app.contextMenu.addSeparator()
-      app.contextMenu.addItem("vterm.clearScrollback", "Clear Scrollback",
-        proc() = app.vterm.clearScrollback())
-      app.contextMenu.addItem("vterm.restart", "Restart Shell",
-        proc() = app.vterm.restart(app.term.cwd))
+      app.contextMenu.addItem("term.new", "New Terminal",
+        proc() = discard app.newTermSession(), "Ctrl+Alt+T")
+      app.contextMenu.addItem("term.close", "Close Terminal",
+        proc() = app.closeTermSession(app.activeTerm))
+      app.contextMenu.addItem("term.restart", "Restart Shell",
+        proc() = app.term.restart())
+      app.contextMenu.addItem("term.clearScrollback", "Clear Scrollback",
+        proc() = app.term.clearScrollback())
       app.contextMenu.showAt(e.x, e.y, app.width, app.height)
       return true
     for entry in editorLayout.panes:
@@ -805,7 +746,7 @@ proc handleKeyDown(app: App; e: Event; layout: AppLayout;
   else:
     discard
   if app.focus == afTerminal and app.showTerminal and
-     app.bottomPanelTab == "vterm":
+     app.bottomPanelTab notin ["problems", "debug"]:
     if app.handleTerminalInput(e, layout):
       return true
     if not (GuiPressed in e.mods) and
@@ -942,7 +883,6 @@ proc dispatchInputEvent*(app: App; e: Event; layout: AppLayout;
   ctl.lastEvent = e
   ctl.consumed = false
   app.editorInputActive = false
-  app.terminalInputActive = false
 
   case e.kind
   of QuitEvent, WindowCloseEvent:

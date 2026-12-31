@@ -101,6 +101,11 @@ discard v.handleInput(Event(kind: MouseMoveEvent), area, true)  # does not spawn
 v.render(area, focused = true, cwd = workDir)
 check("session spawned on render", v.isRunning())
 pump(v, 800)
+sendText(v, "pwd")
+sendKey(v, KeyEnter)
+pump(v, 500)
+check("shell starts in given project working directory",
+      workDir.extractFilename() in outputAfterEcho(v, "pwd"))
 
 # 1. Persistent shell state, env vars, and pipelines work.
 runLine(v, "export VTERM_NUM=40")
@@ -169,6 +174,15 @@ if targetRow >= 0:
   check("mouse drag selects screen text", v.hasSelection())
   v.copySelection()
   check("selection copy writes clipboard", clipboard.contains("REDW"))
+  # copyOnSelect copies automatically on mouse-up
+  clipboard = ""
+  v.copyOnSelect = true
+  discard v.handleInput(Event(kind: MouseDownEvent, button: LeftButton, x: x0, y: y0), area, true)
+  discard v.handleInput(Event(kind: MouseMoveEvent, x: x0 + 7 * 8, y: y0), area, true)
+  discard v.handleInput(Event(kind: MouseUpEvent, button: LeftButton, x: x0 + 7 * 8, y: y0), area, true)
+  check("copyOnSelect copies on mouse-up without explicit action",
+        clipboard.contains("REDW"))
+  v.copyOnSelect = false
 else:
   check("REDWORD row found for selection", false)
 
@@ -215,6 +229,38 @@ if fileExists("/usr/bin/vim"):
         "hello from terminex" in readFile(editPath))
 else:
   check("vim binary available at /usr/bin/vim", false)
+
+# 6b. clearTerminal resets scrollback indicator and keeps shell running.
+runLine(v, "for i in {1..80}; do echo MORE_$i; done")
+pump(v, 500)
+discard v.handleInput(Event(kind: MouseWheelEvent, x: 100, y: 10), area, true)
+v.clearTerminal()
+drawnTexts.setLen(0)
+v.render(area, focused = true)
+check("clearTerminal clears scrollback and keeps shell alive",
+      v.isRunning() and not drawnTexts.join("|").contains("[scroll"))
+
+# 7. Two VTermView instances run independent shells without cross-talk.
+let workDir2 = getTempDir() / ("drift_vterm_test2_" & $getCurrentProcessId())
+createDir(workDir2)
+var v2 = createVTermView(font)
+let area2 = rect(0, 0, 800, 300)
+v2.render(area2, focused = true, cwd = workDir2)
+pump(v, 400)
+pump(v2, 700)
+runLine(v, "cd " & workDir)
+runLine(v2, "cd " & workDir2)
+runLine(v, "echo ONLY_IN_SESSION_ONE")
+pump(v2, 200)
+runLine(v2, "echo ONLY_IN_SESSION_TWO")
+pump(v, 200)
+let s1txt = screenText(v)
+let s2txt = screenText(v2)
+check("two concurrent PTY shells run independently",
+      "ONLY_IN_SESSION_ONE" in s1txt and "ONLY_IN_SESSION_TWO" notin s1txt and
+      "ONLY_IN_SESSION_TWO" in s2txt and "ONLY_IN_SESSION_ONE" notin s2txt)
+v2.shutdown()
+removeDir(workDir2)
 
 v.shutdown()
 check("shutdown closes session cleanly", not v.isRunning())
