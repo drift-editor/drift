@@ -1,7 +1,11 @@
 ## Ensure PATH includes user tool directories when launched from a GUI
 ## (Finder/Dock on macOS or desktop launchers pass only minimal system PATH).
+## Like Zed, terminal launches (stdout is a TTY) keep their inherited PATH untouched.
 
 import std/[os, osproc, strutils]
+
+when not defined(windows):
+  import std/posix
 
 proc samePathEntry(a, b: string): bool =
   when defined(windows):
@@ -48,35 +52,27 @@ when not defined(windows):
     let script = "printf '" & beginMark & "%s" & endMark & "' \"$PATH\""
     let cmd = quoteShell(loginShell) & " -l -c " & quoteShell(script)
     try:
-      let (output, exitCode) = execCmdEx(cmd, options = {poStdErrToStdOut})
-      if exitCode == 0:
-        let first = output.rfind(beginMark)
-        let last = output.rfind(endMark)
-        if first >= 0 and last > first:
-          let extracted = output[first + beginMark.len ..< last].strip()
-          if extracted.contains("/"):
-            return extracted
+      let (output, _) = execCmdEx(cmd, options = {poStdErrToStdOut})
+      let first = output.rfind(beginMark)
+      let last = output.rfind(endMark)
+      if first >= 0 and last > first:
+        let extracted = output[first + beginMark.len ..< last].strip()
+        if extracted.contains("/"):
+          return extracted
     except CatchableError:
       discard
 
-proc setupPath*() =
-  ## Augment process PATH so `findExe` and child processes spawned by servers
-  ## (LSP/DAP/terminal) can locate user-installed tools.
+proc augmentPathFromShell*() =
+  ## Merge login-shell PATH and common tool directories into process PATH.
   var additions: seq[string] = @[]
   let home = getHomeDir()
   when not defined(windows):
-    let currentEntries = getEnv("PATH").split(PathSep)
-    let nimbleBin = home / ".nimble" / "bin"
-    let hasNimbleBin = nimbleBin in currentEntries
-    let hasPkgBin = "/opt/homebrew/bin" in currentEntries or
-                    "/usr/local/bin" in currentEntries
-    if not (hasNimbleBin and hasPkgBin):
-      let shellPath = getLoginShellPath()
-      if shellPath.len > 0:
-        additions.add shellPath.split(PathSep)
-      for dir in [nimbleBin, home / ".cargo" / "bin", home / ".local" / "bin",
-                  "/opt/homebrew/bin", "/usr/local/bin"]:
-        additions.add dir
+    let shellPath = getLoginShellPath()
+    if shellPath.len > 0:
+      additions.add shellPath.split(PathSep)
+    for dir in [home / ".nimble" / "bin", home / ".cargo" / "bin",
+                home / ".local" / "bin", "/opt/homebrew/bin", "/usr/local/bin"]:
+      additions.add dir
   else:
     for dir in [home / ".nimble" / "bin", home / ".cargo" / "bin",
                 getEnv("APPDATA") / "npm", home / ".local" / "bin"]:
@@ -84,6 +80,19 @@ proc setupPath*() =
         additions.add dir
 
   if additions.len > 0:
-    let merged = mergePathEntries(getEnv("PATH"), additions)
-    if merged.len > 0 and merged != getEnv("PATH"):
+    let current = getEnv("PATH")
+    let merged = mergePathEntries(current, additions)
+    if merged.len > 0 and merged != current:
       putEnv("PATH", merged)
+
+proc setupPath*() =
+  when not defined(windows):
+    if isatty(cint(1)) != 0:
+      return
+    let currentEntries = getEnv("PATH").split(PathSep)
+    let hasNimbleBin = (getHomeDir() / ".nimble" / "bin") in currentEntries
+    let hasPkgBin = "/opt/homebrew/bin" in currentEntries or
+                    "/usr/local/bin" in currentEntries
+    if hasNimbleBin and hasPkgBin:
+      return
+  augmentPathFromShell()

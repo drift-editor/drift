@@ -10,10 +10,10 @@ suite "path_env":
     let merged = mergePathEntries("::/bin:", @["", "  ", "/bin", "/usr/bin"])
     check merged == "/bin:/usr/bin"
 
-  test "setupPath finds nimble bin in simulated GUI PATH":
+  test "augmentPathFromShell adds nimble bin to minimal GUI PATH":
     when not defined(windows):
       let oldPath = getEnv("PATH")
       defer: putEnv("PATH", oldPath)
       putEnv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-      setupPath()
+      augmentPathFromShell()
       check (getHomeDir() / ".nimble" / "bin") in getEnv("PATH").split(PathSep)
